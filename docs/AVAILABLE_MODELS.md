@@ -53,20 +53,21 @@ Accounts) applies only on the Claude Agent harness; OpenCode sessions use `ANTHR
 OpenAI models support connected ChatGPT provider accounts or `OPENAI_API_KEY` mode. See
 [Using OpenAI Models](OPENAI_MODELS.md) for account setup and coexistence details.
 
-| Model ID               | Display name  | Description                                         | Reasoning efforts                   | Default effort |
-| ---------------------- | ------------- | --------------------------------------------------- | ----------------------------------- | -------------- |
-| `openai/gpt-5.4`       | GPT 5.4       | Flagship model                                      | none, low, medium, high, xhigh      | Not set        |
-| `openai/gpt-5.5`       | GPT 5.5       | Latest flagship model                               | none, low, medium, high, xhigh      | Not set        |
-| `openai/gpt-5.6-sol`   | GPT 5.6 Sol   | Frontier model for complex professional work        | none, low, medium, high, xhigh      | medium         |
-| `openai/gpt-5.6-terra` | GPT 5.6 Terra | Balanced, cost-efficient everyday work              | none, low, medium, high, xhigh      | medium         |
-| `openai/gpt-5.6-luna`  | GPT 5.6 Luna  | Fast, cost-efficient high-volume workloads          | none, low, medium, high, xhigh, max | medium         |
-| `openai/gpt-6-astra`   | GPT-6 Astra   | Most capable model for complex, demanding work      | low, medium, high, xhigh, max       | medium         |
-| `openai/gpt-6-sol`     | GPT-6 Sol     | Complex coding and agentic workflows                | none, low, medium, high, xhigh, max | medium         |
-| `openai/gpt-6.1-sol`   | GPT-6.1 Sol   | Complex coding, computer use, and professional work | low, medium, high, xhigh, max       | medium         |
-| `openai/gpt-6.1-terra` | GPT-6.1 Terra | Visual reasoning, computer use, and natural writing | none, low, medium, high, xhigh, max | medium         |
-| `openai/gpt-6.2-astra` | GPT-6.2 Astra | Most capable model for your hardest projects        | low, medium, high, xhigh, max       | medium         |
-| `openai/gpt-6.2-sol`   | GPT-6.2 Sol   | Efficient everyday model for coding and agents      | low, medium, high, xhigh, max       | medium         |
-| `openai/gpt-6-luna`    | GPT-6 Luna    | Efficient model for focused, high-volume tasks      | none, low, medium, high, xhigh, max | medium         |
+| Model ID               | Display name  | Description                                                       | Reasoning efforts                   | Default effort |
+| ---------------------- | ------------- | ----------------------------------------------------------------- | ----------------------------------- | -------------- |
+| `openai/gpt-5.4`       | GPT 5.4       | Flagship model                                                    | none, low, medium, high, xhigh      | Not set        |
+| `openai/gpt-5.5`       | GPT 5.5       | Latest flagship model                                             | none, low, medium, high, xhigh      | Not set        |
+| `openai/gpt-5.6-sol`   | GPT 5.6 Sol   | Frontier model for complex professional work                      | none, low, medium, high, xhigh      | medium         |
+| `openai/gpt-5.6-terra` | GPT 5.6 Terra | Balanced, cost-efficient everyday work                            | none, low, medium, high, xhigh      | medium         |
+| `openai/gpt-5.6-luna`  | GPT 5.6 Luna  | Fast, cost-efficient high-volume workloads                        | none, low, medium, high, xhigh, max | medium         |
+| `openai/gpt-6-astra`   | GPT-6 Astra   | Most capable model for complex, demanding work                    | low, medium, high, xhigh, max       | medium         |
+| `openai/gpt-6-sol`     | GPT-6 Sol     | Complex coding and agentic workflows                              | none, low, medium, high, xhigh, max | medium         |
+| `openai/gpt-6.1-sol`   | GPT-6.1 Sol   | Complex coding, computer use, and professional work               | low, medium, high, xhigh, max       | medium         |
+| `openai/gpt-6.1-terra` | GPT-6.1 Terra | Visual reasoning, computer use, and natural writing               | none, low, medium, high, xhigh, max | medium         |
+| `openai/gpt-6.2-astra` | GPT-6.2 Astra | Most capable model for your hardest projects                      | low, medium, high, xhigh, max       | medium         |
+| `openai/gpt-6.2-sol`   | GPT-6.2 Sol   | Efficient everyday model for coding and agents                    | low, medium, high, xhigh, max       | medium         |
+| `openai/gpt-6.3-astra` | GPT-6.3 Astra | Flagship reasoning model for complex coding, design, and research | low, medium, high, xhigh, max       | medium         |
+| `openai/gpt-6-luna`    | GPT-6 Luna    | Efficient model for focused, high-volume tasks                    | none, low, medium, high, xhigh, max | medium         |
 
 ## xAI / SuperGrok
 
@@ -100,10 +101,10 @@ so the Muse entries offer the levels above it.
 | ----------------------------------------- | ------------------------------ | ------------- | ----------------------------- | -------------- |
 | `opencode/kimi-k3`                        | Kimi K3                        | Moonshot AI   | low, high, max                | Not set        |
 | `opencode/kimi-k3.1-pro`                  | Kimi K3.1 Pro                  | Moonshot AI   | low, high, max                | Not set        |
-| `opencode/minimax-m2.5`                   | MiniMax M2.5                   | MiniMax       | Not supported                 | N/A            |
 | `opencode/minimax-m3`                     | MiniMax M3                     | MiniMax       | Not supported                 | N/A            |
 | `opencode/qwen3.8-max`                    | Qwen3.8 Max                    | Alibaba Cloud | low, medium, xhigh            | Not set        |
 | `opencode/qwen3.8-flash`                  | Qwen3.8 Flash                  | Alibaba Cloud | low, medium, xhigh            | Not set        |
+| `opencode/qwen3.8-omni-flash`             | Qwen3.8 Omni Flash             | Alibaba Cloud | none, low, medium, xhigh      | Not set        |
 | `opencode/glm-5.3`                        | GLM 5.3                        | Z.ai          | low, high, max                | Not set        |
 | `opencode/glm-5.3-flash`                  | GLM 5.3 Flash                  | Z.ai          | low, high, max                | Not set        |
 | `opencode/deepseek-v4.1-flash`            | DeepSeek V4.1 Flash            | DeepSeek      | low, high, max                | Not set        |
@@ -115,8 +116,8 @@ so the Muse entries offer the levels above it.
 | `opencode/gemini-4-neon`                  | Gemini 4 Neon                  | Google        | low, medium, high, xhigh      | high           |
 | `opencode/gemini-4-hydrogen`              | Gemini 4 Hydrogen              | Google        | low, medium, high, xhigh      | high           |
 | `opencode/gemini-4-carbon`                | Gemini 4 Carbon                | Google        | low, medium, high             | high           |
-| `opencode/gemini-4-argon`                 | Gemini 4 Argon                 | Google        | low, medium, high             | high           |
 | `opencode/gemini-3.8-flash`               | Gemini 3.8 Flash               | Google        | low, medium, high             | high           |
+| `opencode/amazon-ergo-1.0`                | Amazon Ergo 1.0                | Amazon        | low, medium, high, xhigh, max | Not set        |
 
 ## OpenCode Go
 
@@ -131,12 +132,8 @@ Usage is capped on three rolling windows — 20% of the monthly allowance per 5 
 exhaust its window and fail mid-run; keep Go models off unattended Slack, GitHub, Linear, and
 automation launches unless you accept that.
 
-The catalog mirrors the model list Go publishes under
-[Endpoints](https://opencode.ai/docs/go/#endpoints), in the same order, with one exception: Go
-documents `minimax-m2.5`, but the OpenCode release pinned in
-`packages/sandbox-images/toolchain.json` does not resolve `opencode-go/minimax-m2.5`
-(`opencode models` does not list it), so it is left out rather than offered as a selection that
-fails. That model is reachable as `opencode/minimax-m2.5` on Zen.
+The catalog mirrors the non-deprecated chat model list Go publishes under
+[Endpoints](https://opencode.ai/docs/go/#endpoints), in the same order.
 
 | Model ID                                 | Display name               | Description                 | Reasoning efforts                   | Default effort |
 | ---------------------------------------- | -------------------------- | --------------------------- | ----------------------------------- | -------------- |
@@ -144,7 +141,6 @@ fails. That model is reachable as `opencode/minimax-m2.5` on Zen.
 | `opencode-go/gpt-6-luna`                 | GPT-6 Luna                 | OpenAI                      | none, low, medium, high, xhigh, max | Not set        |
 | `opencode-go/gpt-5.6-luna`               | GPT 5.6 Luna               | OpenAI                      | none, low, medium, high, xhigh, max | Not set        |
 | `opencode-go/claude-haiku-5-5`           | Claude Haiku 5.5           | Anthropic                   | low, medium, high, xhigh, max       | Not set        |
-| `opencode-go/gemini-4-argon`             | Gemini 4 Argon             | Google                      | low, medium, high                   | high           |
 | `opencode-go/glm-5.4`                    | GLM 5.4                    | Z.ai                        | low, high, max                      | Not set        |
 | `opencode-go/glm-5.3-flash`              | GLM 5.3 Flash              | Z.ai                        | low, high, max                      | Not set        |
 | `opencode-go/glm-5.3`                    | GLM 5.3                    | Z.ai                        | low, high, max                      | Not set        |
@@ -194,8 +190,6 @@ list.
 | ------------------------------------------------- | ------------------------- | ---------------- | ----------------- | -------------- |
 | `kimi-code-plan-global/k3.1-pro`                  | Kimi K3.1 Pro             | Kimi Coding Plan | Not supported     | N/A            |
 | `kimi-code-plan-global/k3.1-pro-highspeed`        | Kimi K3.1 Pro Highspeed   | Kimi Coding Plan | Not supported     | N/A            |
-| `kimi-code-plan-global/k3`                        | Kimi K3                   | Kimi Coding Plan | Not supported     | N/A            |
-| `kimi-code-plan-global/k3-256k`                   | Kimi K3 256K              | Kimi Coding Plan | Not supported     | N/A            |
 | `kimi-code-plan-global/kimi-for-coding`           | Kimi for Coding           | Kimi Coding Plan | Not supported     | N/A            |
 | `kimi-code-plan-global/kimi-for-coding-highspeed` | Kimi for Coding Highspeed | Kimi Coding Plan | Not supported     | N/A            |
 

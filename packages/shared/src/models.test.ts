@@ -51,6 +51,7 @@ const OPENAI_MODELS = [
   "openai/gpt-6.1-terra",
   "openai/gpt-6.2-astra",
   "openai/gpt-6.2-sol",
+  "openai/gpt-6.3-astra",
   "openai/gpt-6-luna",
 ] as const;
 
@@ -59,10 +60,10 @@ const XAI_MODELS = ["xai/grok-4.5", "xai/grok-4.6", "xai/grok-4.7", "xai/grok-bu
 const ZEN_MODELS = [
   "opencode/kimi-k3",
   "opencode/kimi-k3.1-pro",
-  "opencode/minimax-m2.5",
   "opencode/minimax-m3",
   "opencode/qwen3.8-max",
   "opencode/qwen3.8-flash",
+  "opencode/qwen3.8-omni-flash",
   "opencode/glm-5.3",
   "opencode/glm-5.3-flash",
   "opencode/deepseek-v4.1-flash",
@@ -74,8 +75,8 @@ const ZEN_MODELS = [
   "opencode/gemini-4-neon",
   "opencode/gemini-4-hydrogen",
   "opencode/gemini-4-carbon",
-  "opencode/gemini-4-argon",
   "opencode/gemini-3.8-flash",
+  "opencode/amazon-ergo-1.0",
 ] as const;
 
 const GO_MODELS = [
@@ -83,7 +84,6 @@ const GO_MODELS = [
   "opencode-go/gpt-6-luna",
   "opencode-go/gpt-5.6-luna",
   "opencode-go/claude-haiku-5-5",
-  "opencode-go/gemini-4-argon",
   "opencode-go/glm-5.4",
   "opencode-go/glm-5.3-flash",
   "opencode-go/glm-5.3",
@@ -112,8 +112,6 @@ const DEEPSEEK_MODELS = ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"] 
 const KIMI_CODE_PLAN_MODELS = [
   "kimi-code-plan-global/k3.1-pro",
   "kimi-code-plan-global/k3.1-pro-highspeed",
-  "kimi-code-plan-global/k3",
-  "kimi-code-plan-global/k3-256k",
   "kimi-code-plan-global/kimi-for-coding",
   "kimi-code-plan-global/kimi-for-coding-highspeed",
 ] as const;
@@ -280,6 +278,7 @@ describe("model utilities", () => {
     expect(normalizeModelId("claude-fable-5-2")).toBe("anthropic/claude-fable-5-2");
     expect(normalizeModelId("claude-haiku-5-5")).toBe("anthropic/claude-haiku-5-5");
     expect(normalizeModelId("gpt-6-sol")).toBe("openai/gpt-6-sol");
+    expect(normalizeModelId("gpt-6.3-astra")).toBe("openai/gpt-6.3-astra");
     expect(normalizeModelId("gpt-5.6-sol")).toBe("openai/gpt-5.6-sol");
     expect(isValidModel("claude-sonnet-4-6")).toBe(true);
     expect(isValidModel("claude-opus-4-8")).toBe(true);
@@ -290,6 +289,7 @@ describe("model utilities", () => {
     expect(isValidModel("claude-fable-5-2")).toBe(true);
     expect(isValidModel("claude-haiku-5-5")).toBe(true);
     expect(isValidModel("gpt-6-sol")).toBe(true);
+    expect(isValidModel("gpt-6.3-astra")).toBe(true);
     expect(isValidModel("gpt-5.6-sol")).toBe(true);
   });
 
@@ -350,6 +350,8 @@ describe("model utilities", () => {
     );
     for (const [retired, replacement] of [
       ["opencode/qwen3.7-max", "opencode/qwen3.8-max"],
+      ["opencode/minimax-m2.5", "opencode/minimax-m3"],
+      ["opencode/gemini-4-argon", "opencode/gemini-4-carbon"],
       ["opencode-go/grok-4.6", "opencode-go/grok-4.7"],
       ["opencode-go/glm-5.1", "opencode-go/glm-5.3"],
       ["opencode-go/kimi-k2.6", "opencode-go/kimi-k3"],
@@ -360,10 +362,15 @@ describe("model utilities", () => {
       ["opencode-go/kimi-k2.7-code", "opencode-go/kimi-k3"],
       ["opencode-go/hy4-preview", "opencode-go/hy4"],
       ["opencode-go/hy3", "opencode-go/hy4"],
+      ["kimi-code-plan-global/k3", "kimi-code-plan-global/kimi-for-coding"],
+      ["kimi-code-plan-global/k3-256k", "kimi-code-plan-global/kimi-for-coding"],
     ] as const) {
       expect(isValidModel(retired)).toBe(false);
       expect(getValidModelOrReplacement(retired)).toBe(replacement);
     }
+    expect(isValidModel("opencode-go/gemini-4-argon")).toBe(false);
+    expect(getValidModelOrReplacement("opencode-go/gemini-4-argon")).toBeUndefined();
+    expect(getValidModelOrDefault("opencode-go/gemini-4-argon")).toBe(DEFAULT_MODEL);
     expect(getValidModelOrReplacement("opencode-go/mimo-v2.5")).toBeUndefined();
     // Inherited object keys are not retired models.
     expect(getValidModelOrReplacement("constructor")).toBeUndefined();
@@ -604,7 +611,7 @@ describe("model utilities", () => {
       efforts: ["none", "low", "medium", "high", "xhigh", "max"],
       default: "medium",
     });
-    for (const model of ["openai/gpt-6.2-astra", "openai/gpt-6.2-sol"]) {
+    for (const model of ["openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra"]) {
       expect(getReasoningConfig(model)).toEqual({
         efforts: ["low", "medium", "high", "xhigh", "max"],
         default: "medium",
@@ -644,6 +651,14 @@ describe("model utilities", () => {
         default: "high",
       });
     }
+    expect(getReasoningConfig("opencode/qwen3.8-omni-flash")).toEqual({
+      efforts: ["none", "low", "medium", "xhigh"],
+      default: undefined,
+    });
+    expect(getReasoningConfig("opencode/amazon-ergo-1.0")).toEqual({
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      default: undefined,
+    });
     expect(getReasoningConfig("opencode/minimax-m3")).toBeUndefined();
     expect(getReasoningConfig("opencode-go/longcat-2.5")).toBeUndefined();
   });
@@ -677,6 +692,8 @@ describe("model utilities", () => {
     expect(isValidReasoningEffort("openai/gpt-6.2-astra", "none")).toBe(false);
     expect(isValidReasoningEffort("openai/gpt-6.2-sol", "max")).toBe(true);
     expect(isValidReasoningEffort("openai/gpt-6.2-sol", "none")).toBe(false);
+    expect(isValidReasoningEffort("openai/gpt-6.3-astra", "max")).toBe(true);
+    expect(isValidReasoningEffort("openai/gpt-6.3-astra", "none")).toBe(false);
     expect(isValidReasoningEffort("openai/gpt-6-luna", "none")).toBe(true);
     expect(isValidReasoningEffort("openai/gpt-6-luna", "max")).toBe(true);
     expect(isValidReasoningEffort("openai/gpt-5.6-sol", "xhigh")).toBe(true);

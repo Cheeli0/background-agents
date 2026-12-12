@@ -4,7 +4,7 @@ description: Enable models for your workspace, pick a model and effort in the co
 audience: team-owner
 owner: platform
 status: published
-lastReviewed: "2026-12-07"
+lastReviewed: "2026-12-11"
 relatedCode:
   - packages/shared/src/models.ts
   - packages/shared/src/harnesses.ts
@@ -80,7 +80,7 @@ Runs on OpenCode and Claude Agent. Credential: an Anthropic API key connected un
 
 ### OpenAI
 
-Runs on OpenCode, and every model except GPT 5.4 also runs on Codex. Credential: a connected ChatGPT account, or a connected OpenAI API key when the session uses API-key mode.
+Runs on OpenCode, and every model except GPT 5.4 and GPT-6.3 Astra also runs on Codex. Credential: a connected ChatGPT account, or a connected OpenAI API key when the session uses API-key mode.
 
 | Model ID               | Display name  | Reasoning efforts                   | Default effort |
 | ---------------------- | ------------- | ----------------------------------- | -------------- |
@@ -95,6 +95,7 @@ Runs on OpenCode, and every model except GPT 5.4 also runs on Codex. Credential:
 | `openai/gpt-6.1-terra` | GPT-6.1 Terra | none, low, medium, high, xhigh, max | medium         |
 | `openai/gpt-6.2-astra` | GPT-6.2 Astra | low, medium, high, xhigh, max       | medium         |
 | `openai/gpt-6.2-sol`   | GPT-6.2 Sol   | low, medium, high, xhigh, max       | medium         |
+| `openai/gpt-6.3-astra` | GPT-6.3 Astra | low, medium, high, xhigh, max       | medium         |
 | `openai/gpt-6-luna`    | GPT-6 Luna    | none, low, medium, high, xhigh, max | medium         |
 
 "Not set" means the composer shows **Default** and sends no effort unless you choose one.
@@ -114,6 +115,7 @@ On Codex, each model has its own effort list and default: never None, and Max on
 | GPT-6.1 Terra | low, medium, high, xhigh, max | low           |
 | GPT-6.2 Astra | low, medium, high, xhigh, max | low           |
 | GPT-6.2 Sol   | low, medium, high, xhigh, max | low           |
+| GPT-6.3 Astra | Not on Codex                  | N/A           |
 | GPT-6 Luna    | low, medium, high, xhigh, max | medium        |
 
 ### xAI / SuperGrok
@@ -137,10 +139,10 @@ models.dev also lists a `minimal` effort for the Muse models. Open-Inspect has n
 | ----------------------------------------- | ------------------------------ | ----------------------------- | -------------- |
 | `opencode/kimi-k3`                        | Kimi K3                        | low, high, max                | Not set        |
 | `opencode/kimi-k3.1-pro`                  | Kimi K3.1 Pro                  | low, high, max                | Not set        |
-| `opencode/minimax-m2.5`                   | MiniMax M2.5                   | Not supported                 | N/A            |
 | `opencode/minimax-m3`                     | MiniMax M3                     | Not supported                 | N/A            |
 | `opencode/qwen3.8-max`                    | Qwen3.8 Max                    | low, medium, xhigh            | Not set        |
 | `opencode/qwen3.8-flash`                  | Qwen3.8 Flash                  | low, medium, xhigh            | Not set        |
+| `opencode/qwen3.8-omni-flash`             | Qwen3.8 Omni Flash             | none, low, medium, xhigh      | Not set        |
 | `opencode/glm-5.3`                        | GLM 5.3                        | low, high, max                | Not set        |
 | `opencode/glm-5.3-flash`                  | GLM 5.3 Flash                  | low, high, max                | Not set        |
 | `opencode/deepseek-v4.1-flash`            | DeepSeek V4.1 Flash            | low, high, max                | Not set        |
@@ -152,8 +154,8 @@ models.dev also lists a `minimal` effort for the Muse models. Open-Inspect has n
 | `opencode/gemini-4-neon`                  | Gemini 4 Neon                  | low, medium, high, xhigh      | high           |
 | `opencode/gemini-4-hydrogen`              | Gemini 4 Hydrogen              | low, medium, high, xhigh      | high           |
 | `opencode/gemini-4-carbon`                | Gemini 4 Carbon                | low, medium, high             | high           |
-| `opencode/gemini-4-argon`                 | Gemini 4 Argon                 | low, medium, high             | high           |
 | `opencode/gemini-3.8-flash`               | Gemini 3.8 Flash               | low, medium, high             | high           |
+| `opencode/amazon-ergo-1.0`                | Amazon Ergo 1.0                | low, medium, high, xhigh, max | Not set        |
 
 ### OpenCode Go
 
@@ -172,7 +174,6 @@ Runs on OpenCode only. Opt-in group. Credential: the same OpenCode API key as Ze
 | `opencode-go/gpt-6-luna`                 | GPT-6 Luna                 | none, low, medium, high, xhigh, max | Not set        |
 | `opencode-go/gpt-5.6-luna`               | GPT 5.6 Luna               | none, low, medium, high, xhigh, max | Not set        |
 | `opencode-go/claude-haiku-5-5`           | Claude Haiku 5.5           | low, medium, high, xhigh, max       | Not set        |
-| `opencode-go/gemini-4-argon`             | Gemini 4 Argon             | low, medium, high                   | high           |
 | `opencode-go/glm-5.4`                    | GLM 5.4                    | low, high, max                      | Not set        |
 | `opencode-go/glm-5.3-flash`              | GLM 5.3 Flash              | low, high, max                      | Not set        |
 | `opencode-go/glm-5.3`                    | GLM 5.3                    | low, high, max                      | Not set        |
@@ -196,8 +197,6 @@ Runs on OpenCode only. Opt-in group. Credential: the same OpenCode API key as Ze
 | `opencode-go/hy4-flash`                  | Hy4 Flash                  | none, high                          | Not set        |
 | `opencode-go/step-5`                     | Step 5                     | Not supported                       | N/A            |
 
-Go also publishes `minimax-m2.5`, but the pinned OpenCode release does not resolve it on the Go gateway, so it is left out of the catalog. Use `opencode/minimax-m2.5` on Zen instead.
-
 ### Kimi Coding Plan
 
 Runs on OpenCode only. Opt-in group. Credential: a [Kimi Code membership API key](https://www.kimi.com/code/docs/en/) connected under Settings › Model Providers. Requests use Kimi's overseas coding endpoint and the membership plan's allowance, separate from Kimi models billed through OpenCode Go. Model and context-window access depend on the plan: the Highspeed models need Pro or above (Allegretto or above on legacy plans), and a plan without access returns 403. See Kimi's [model requirements](https://www.kimi.com/code/docs/en/kimi-code/models.html).
@@ -206,8 +205,6 @@ Runs on OpenCode only. Opt-in group. Credential: a [Kimi Code membership API key
 | ------------------------------------------------- | ------------------------- | ----------------- | -------------- |
 | `kimi-code-plan-global/k3.1-pro`                  | Kimi K3.1 Pro             | Not supported     | N/A            |
 | `kimi-code-plan-global/k3.1-pro-highspeed`        | Kimi K3.1 Pro Highspeed   | Not supported     | N/A            |
-| `kimi-code-plan-global/k3`                        | Kimi K3                   | Not supported     | N/A            |
-| `kimi-code-plan-global/k3-256k`                   | Kimi K3 256K              | Not supported     | N/A            |
 | `kimi-code-plan-global/kimi-for-coding`           | Kimi for Coding           | Not supported     | N/A            |
 | `kimi-code-plan-global/kimi-for-coding-highspeed` | Kimi for Coding Highspeed | Not supported     | N/A            |
 
@@ -259,7 +256,7 @@ Runs on OpenCode only. Opt-in group. Credential: an Amazon Bedrock API key, or k
 
 ## The same model behind several gateways
 
-Some models appear more than once because they are reachable through more than one provider, each billed differently. `opencode-go/grok-4.6` and `xai/grok-4.6` are the same Grok model behind two gateways. The same goes for `opencode-go/grok-4.7` and `xai/grok-4.7`, `opencode-go/gpt-6-luna` and `openai/gpt-6-luna`, and `opencode-go/claude-haiku-5-5` and `anthropic/claude-haiku-5-5`. `opencode-go/glm-5.2`, `opencode/glm-5.2`, and `zai-coding-plan/glm-5.2` are the same GLM model behind three. `opencode/gemini-4-argon` and `opencode-go/gemini-4-argon` are the same Gemini model on Zen and Go: one `OPENCODE_API_KEY` serves both, billed per token on Zen and against the subscription allowance on Go. Pick the entry whose billing you want.
+Some models appear more than once because they are reachable through more than one provider, each billed differently. `opencode-go/grok-4.7` and `xai/grok-4.7` are the same Grok model behind two gateways. The same goes for `opencode-go/gpt-6-luna` and `openai/gpt-6-luna`, and `opencode-go/claude-haiku-5-5` and `anthropic/claude-haiku-5-5`. `opencode-go/glm-5.3`, `opencode/glm-5.3`, and `zai-coding-plan/glm-5.3` are the same GLM model behind three. `opencode/kimi-k3.1-pro` and `opencode-go/kimi-k3.1-pro` are the same Kimi model on Zen and Go: one `OPENCODE_API_KEY` serves both, billed per token on Zen and against the subscription allowance on Go. Pick the entry whose billing you want.
 
 ## How models are added and removed
 
