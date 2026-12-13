@@ -9,6 +9,9 @@ npm ci --ignore-scripts --no-audit --no-fund
 # Run only the explicitly reviewed native binary installers. npm's lifecycle defaults differ by substrate.
 node node_modules/@opencode/cli/postinstall.mjs
 node node_modules/bun/install.js
+# pnpm 12 ships `pnpm` as a shebang-less placeholder until install.js replaces it with the native binary from the
+# matching @pnpm/exe.* package. Without it, exec fails with ENOEXEC (a shell hides this by falling back to sh).
+node node_modules/pnpm/install.js
 # npm installs every x64 OpenCode variant (glibc, musl, baseline), about 240 MB
 # each. postinstall has already copied or hard-linked the selected one into the
 # launcher's bin, so the platform packages are dead weight.

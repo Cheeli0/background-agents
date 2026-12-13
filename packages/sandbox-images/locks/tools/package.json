@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@opencode/cli": "2.2.5",
-    "pnpm": "10.34.5",
+    "@opencode/cli": "2.5.1",
+    "pnpm": "12.29.0",
     "bun": "1.4.5",
-    "chrome-devtools-mcp": "1.15.0"
+    "chrome-devtools-mcp": "1.16.0"
   },
   "overrides": {}
 }

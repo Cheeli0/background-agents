@@ -22,7 +22,8 @@ from typing import Any
 PNPM_GLOBAL_PROBE = r"""
 import json, os, pathlib, shutil, subprocess, tempfile, uuid
 name = "oi-image-probe-" + uuid.uuid4().hex
-home = pathlib.Path(os.environ["PNPM_HOME"])
+# pnpm 11+ links global commands into $PNPM_HOME/bin and refuses to add them when it is not on PATH.
+home = pathlib.Path(os.environ["PNPM_HOME"]) / "bin"
 assert str(home) in os.environ["PATH"].split(":")
 with tempfile.TemporaryDirectory(prefix="openinspect-pnpm-") as directory:
     root = pathlib.Path(directory)

@@ -6,7 +6,7 @@ The control plane does not consume build hashes or dependency inventories.
 
 ## Update dependencies
 
-From the repository root, with Python 3.12+, uv 0.9.7, Node 24+, and npm installed:
+From the repository root, with Python 3.12+, uv 0.13.15, Node 24+, and npm installed:
 
 ```bash
 # Edit toolchain.json, or sandbox-runtime/pyproject.toml for runtime dependencies.
@@ -17,7 +17,8 @@ npm run sandbox:images -- lock --check
 npm run sandbox:images -- plan --provider all
 ```
 
-`toolchain.json` owns tool versions and archive checksums. `targets.json` owns native substrate and
+`toolchain.json` owns tool versions and archive checksums, and its `references` map links each
+dependency to the page where its releases can be checked. `targets.json` owns native substrate and
 runtime-user differences. `locks/` contains frozen npm closures and hash-checked Python tool
 exports. Runtime requirements are exported from `sandbox-runtime/uv.lock` into the bundle's
 `runtime-requirements.txt` when it is packed, so they are never committed. Runtime environments are

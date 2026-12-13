@@ -3,59 +3,59 @@
   "osRefresh": "2026-09-06",
   "docker": {
     "engine": {
-      "file": "docker-ce_29.8.1-1~debian.12~bookworm_amd64.deb",
-      "sha256": "3e38704938b78358563164cf419d00598e32a2119efc7cea80bdec2249efaf63"
+      "file": "docker-ce_29.10.2-1~debian.12~bookworm_amd64.deb",
+      "sha256": "925975d8da0200d614bef652c25d72a4734077be4e24a28acceccc9c8c8776d8"
     },
     "cli": {
-      "file": "docker-ce-cli_29.8.1-1~debian.12~bookworm_amd64.deb",
-      "sha256": "ff812c5853c52ef120ec73132320805d179a376e42785085e2053ce7f2479860"
+      "file": "docker-ce-cli_29.10.2-1~debian.12~bookworm_amd64.deb",
+      "sha256": "a6e5b68281f6410909cb248cfd11d934a4824f2aa69763b32c580c7a6c12f16a"
     },
     "containerd": {
-      "file": "containerd.io_2.3.5-1~debian.12~bookworm_amd64.deb",
-      "sha256": "f821adc67b4bd1bc8da06288ec3aa81e029cbb264bd6db569c7cdab7f8bb0701"
+      "file": "containerd.io_2.4.3-1~debian.12~bookworm_amd64.deb",
+      "sha256": "c33a2fcf3d6bab55bf49567d0455dd463b8a0058eea71f45590261c03e0f1a14"
     },
     "buildx": {
-      "file": "docker-buildx-plugin_0.37.1-1~debian.12~bookworm_amd64.deb",
-      "sha256": "cf36da1a4c31287fef2c0cb5413aa660f56d4ec183b4d24dc47cd83ebef0a2c6"
+      "file": "docker-buildx-plugin_0.39.1-1~debian.12~bookworm_amd64.deb",
+      "sha256": "b49243d2b4ee56176c298c65a6766ce472a2186bc0c10ab9a5fb80e85f39b87c"
     },
     "compose": {
-      "file": "docker-compose-plugin_5.5.1-1~debian.12~bookworm_amd64.deb",
-      "sha256": "0455e6a54bcc07b1bcb5d92d9e6e77dedc485433c87c1b75572e6d837a96e459"
+      "file": "docker-compose-plugin_5.8.1-1~debian.12~bookworm_amd64.deb",
+      "sha256": "cfb1c14e163b075f772f47c612ce703e8fc7d5db0bd827e1920ce35646f9b1a4"
     }
   },
   "chrome": {
-    "version": "152.0.7977.82",
-    "sha256": "0704631fb3e4f741092e08f55272f90abc3e307f991f05f332924364415b02e0"
+    "version": "159.0.8154.59",
+    "sha256": "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423"
   },
-  "opencode": "2.2.5",
+  "opencode": "2.5.1",
   "opencodeMinimum": "2.2.5",
   "opencodeMinimumReason": "The runtime drives OpenCode 2's /api server, session event stream and plugin format, and is tested against 2.2.5. OpenCode 1.x speaks none of them.",
   "agentBrowser": "0.45.0",
   "agentBrowserSha256": "5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087",
-  "chromeDevtoolsMcp": "1.15.0",
-  "pnpm": "10.34.5",
+  "chromeDevtoolsMcp": "1.16.0",
+  "pnpm": "12.29.0",
   "bun": "1.4.5",
   "npmOverrides": {},
-  "python": "3.12.12",
+  "python": "3.12.16",
   "uv": {
-    "version": "0.9.7",
-    "sha256": "b26fcc8dfa1c39b5a5613445af3be3eefda45d9a39359bee271eafe34913583e"
+    "version": "0.13.15",
+    "sha256": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
   },
-  "hatchling": "1.27.0",
+  "hatchling": "1.33.0",
   "websockify": "0.13.0",
   "node": {
     "24": {
-      "version": "24.20.0",
-      "sha256": "2f2c0da162318f0de47665410c7c8c2ed3d36c8f3105de4bbc61176c70a7cbf2"
+      "version": "24.24.0",
+      "sha256": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
     }
   },
   "codeServer": {
-    "version": "4.109.5",
-    "sha256": "15ca7472e4522f214e01143673559938536571d7152c5fca3cb42966e79a688b"
+    "version": "4.150.0",
+    "sha256": "d3f85e164e984c41c763fe15583a3c12644849fa353f10a04c48e96a5a4ff210"
   },
   "ripgrep": {
-    "version": "15.2.0",
-    "sha256": "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c"
+    "version": "16.0.0",
+    "sha256": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
   },
   "ttyd": {
     "version": "1.7.7",
@@ -66,19 +66,41 @@
     "sha256": "fc8c75fe94c54ed5a5dd3fd4a752109f8949d6df67a48e5b11a261403c382ec0"
   },
   "libvncserver": {
-    "version": "0.9.14",
-    "sha256": "83104e4f7e28b02f8bf6b010d69b626fae591f887e949816305daebae527c9a5"
+    "version": "0.9.15",
+    "sha256": "62352c7795e231dfce044beb96156065a05a05c974e5de9e023d688d8ff675d7"
   },
   "x11vnc": {
-    "version": "0.9.16",
-    "sha256": "885e5b5f5f25eec6f9e4a1e8be3d0ac71a686331ee1cfb442dba391111bd32bd"
+    "version": "0.9.17",
+    "sha256": "3ab47c042bc1c33f00c7e9273ab674665b85ab10592a8e0425589fe7f3eb1a69"
   },
   "novnc": {
-    "version": "1.6.0",
-    "sha256": "5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aaa"
+    "version": "1.7.0",
+    "sha256": "b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6"
   },
   "codex": {
-    "version": "0.170.0",
-    "sha256": "a77ff87be7ba809d715728270a78f5ce3527dc07529416d1ef8929b90b8475eb"
+    "version": "0.177.4",
+    "sha256": "5723c51c71532ed4b14f842a1378b1662ec893164613f639aa61a6bdb13248e9"
+  },
+  "references": {
+    "docker": "https://download.docker.com/linux/debian/dists/bookworm/pool/stable/amd64/",
+    "chrome": "https://googlechromelabs.github.io/chrome-for-testing/",
+    "opencode": "https://www.npmjs.com/package/@opencode/cli",
+    "agentBrowser": "https://github.com/vercel-labs/agent-browser/releases",
+    "chromeDevtoolsMcp": "https://www.npmjs.com/package/chrome-devtools-mcp",
+    "pnpm": "https://www.npmjs.com/package/pnpm",
+    "bun": "https://www.npmjs.com/package/bun",
+    "python": "https://www.python.org/downloads/",
+    "uv": "https://github.com/astral-sh/uv/releases",
+    "hatchling": "https://pypi.org/project/hatchling/#history",
+    "websockify": "https://pypi.org/project/websockify/#history",
+    "node": "https://nodejs.org/dist/latest-v24.x/",
+    "codeServer": "https://github.com/coder/code-server/releases",
+    "ripgrep": "https://github.com/BurntSushi/ripgrep/releases",
+    "ttyd": "https://github.com/tsl0922/ttyd/releases",
+    "fluxbox": "https://sourceforge.net/projects/fluxbox/files/fluxbox/",
+    "libvncserver": "https://github.com/LibVNC/libvncserver/releases",
+    "x11vnc": "https://github.com/LibVNC/x11vnc/releases",
+    "novnc": "https://github.com/novnc/noVNC/releases",
+    "codex": "https://github.com/openai/codex/releases"
   }
 }
