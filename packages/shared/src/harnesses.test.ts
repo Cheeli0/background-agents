@@ -199,6 +199,7 @@ describe("Codex pinned native compatibility", () => {
     ["openai/gpt-6.1-terra", "low", true],
     ["openai/gpt-6.2-astra", "low", true],
     ["openai/gpt-6.2-sol", "low", true],
+    ["openai/gpt-6.3-astra", "low", true],
     ["openai/gpt-6-luna", "medium", true],
   ] as const)(
     "preserves native reasoning for %s without changing legacy settings",
@@ -217,6 +218,7 @@ describe("Codex pinned native compatibility", () => {
   it("intersects the native catalog without changing legacy model support", () => {
     expect(harnessSupportsModel("codex", "openai/gpt-6.1-sol")).toBe(true);
     expect(harnessSupportsModel("codex", "gpt-5.5")).toBe(true);
+    expect(harnessSupportsModel("codex", "openai/gpt-6.3-astra")).toBe(true);
     expect(harnessSupportsModel("codex", "openai/gpt-5.4")).toBe(false);
     expect(harnessSupportsModel("opencode", "openai/gpt-5.4")).toBe(true);
     expect(harnessSupportsModel("codex", "anthropic/claude-sonnet-4-6")).toBe(false);
@@ -226,6 +228,11 @@ describe("Codex pinned native compatibility", () => {
     for (const effort of ["none", "ultra", ""]) {
       expect(
         checkHarnessCompatibility("codex", "openai/gpt-6.1-sol", undefined, effort)?.code
+      ).toBe("reasoning_effort");
+    }
+    for (const effort of ["ultra", "persistent"]) {
+      expect(
+        checkHarnessCompatibility("codex", "openai/gpt-6.3-astra", undefined, effort)?.code
       ).toBe("reasoning_effort");
     }
     expect(checkHarnessCompatibility("codex", "openai/gpt-5.5", undefined, "max")?.code).toBe(

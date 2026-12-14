@@ -4,7 +4,7 @@ description: Enable models for your workspace, pick a model and effort in the co
 audience: team-owner
 owner: platform
 status: published
-lastReviewed: "2026-12-11"
+lastReviewed: "2026-12-13"
 relatedCode:
   - packages/shared/src/models.ts
   - packages/shared/src/harnesses.ts
@@ -80,7 +80,7 @@ Runs on OpenCode and Claude Agent. Credential: an Anthropic API key connected un
 
 ### OpenAI
 
-Runs on OpenCode, and every model except GPT 5.4 and GPT-6.3 Astra also runs on Codex. Credential: a connected ChatGPT account, or a connected OpenAI API key when the session uses API-key mode.
+Runs on OpenCode, and every model except GPT 5.4 also runs on Codex. Credential: a connected ChatGPT account, or a connected OpenAI API key when the session uses API-key mode.
 
 | Model ID               | Display name  | Reasoning efforts                   | Default effort |
 | ---------------------- | ------------- | ----------------------------------- | -------------- |
@@ -115,7 +115,7 @@ On Codex, each model has its own effort list and default: never None, and Max on
 | GPT-6.1 Terra | low, medium, high, xhigh, max | low           |
 | GPT-6.2 Astra | low, medium, high, xhigh, max | low           |
 | GPT-6.2 Sol   | low, medium, high, xhigh, max | low           |
-| GPT-6.3 Astra | Not on Codex                  | N/A           |
+| GPT-6.3 Astra | low, medium, high, xhigh, max | low           |
 | GPT-6 Luna    | low, medium, high, xhigh, max | medium        |
 
 ### xAI / SuperGrok

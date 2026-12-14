@@ -282,6 +282,7 @@ export const MODEL_CATALOG = [
       },
       {
         id: "openai/gpt-6.3-astra",
+        codex: { default: "low" },
         name: "GPT-6.3 Astra",
         description: "Flagship reasoning model for complex coding, design, and research",
         reasoning: {
