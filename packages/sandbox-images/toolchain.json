@@ -28,8 +28,8 @@
     "sha256": "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423"
   },
   "opencode": "2.5.1",
-  "opencodeMinimum": "2.2.5",
-  "opencodeMinimumReason": "The runtime drives OpenCode 2's /api server, session event stream and plugin format, and is tested against 2.2.5. OpenCode 1.x speaks none of them.",
+  "opencodeMinimum": "2.2.6",
+  "opencodeMinimumReason": "OpenCode 2.2.5 never finishes a shell call whose command contains a NUL byte, so the prompt hangs until its maximum duration; 2.2.6 fails the call instead. OpenCode 1.x speaks none of the /api server, session event stream and plugin format the runtime drives.",
   "agentBrowser": "0.45.0",
   "agentBrowserSha256": "5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087",
   "chromeDevtoolsMcp": "1.16.0",
