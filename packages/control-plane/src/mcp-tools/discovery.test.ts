@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ControlPlaneError } from "./client";
 import type { ToolDefinition } from "./definition";
 import { TOOLS } from "./tools";
-import { fakeToolClient } from "./tool-surface.test-support";
+import { fakeToolClient } from "./fake-tool-client.test-support";
 
 function tool(name: string): ToolDefinition {
   const found = TOOLS.find((candidate) => candidate.name === name);

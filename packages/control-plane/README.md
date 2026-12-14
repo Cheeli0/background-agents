@@ -916,8 +916,7 @@ read-only `scope`, and a tool call by a token issued through sign-in that lacks 
 tool needs, which its owner could grant, answers `403` with `error="insufficient_scope"` and the
 full scope set instead of running. Each tool call is then a request to this same app, made
 in-process with the same bearer token, so the route it reaches admits, narrows, and audits it
-exactly as a direct API call. Tool arguments are never logged. The local stdio server in
-`packages/mcp-server` registers the same tools and is deprecated.
+exactly as a direct API call. Tool arguments are never logged.
 
 Five rules reach past route admission:
 

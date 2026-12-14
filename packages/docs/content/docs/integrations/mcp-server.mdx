@@ -4,7 +4,7 @@ description: Let Claude, Claude Code, or another MCP client investigate sessions
 audience: user
 owner: integrations
 status: published
-lastReviewed: "2026-12-02"
+lastReviewed: "2026-12-13"
 relatedCode:
   - packages/control-plane/src/routes/hosted-mcp.ts
   - packages/control-plane/src/routes/oauth.ts
@@ -15,7 +15,6 @@ relatedCode:
   - packages/control-plane/src/mcp-tools/discovery.ts
   - packages/control-plane/src/mcp-tools/client.ts
   - packages/control-plane/src/mcp-tools/analytics.ts
-  - packages/mcp-server/README.md
   - packages/control-plane/src/authorization/personal-access-token-policy.ts
   - packages/control-plane/src/router.policy.test.ts
 ---
@@ -84,21 +83,6 @@ A token you paste is never asked to step up: a tool it lacks the permission for 
 Tools that return a session (`create_session`, `list_sessions`, `get_session`, `list_session_children`, `get_session_child`) include a `url` that opens it in the web app. It is left out when the deployment has no web app URL configured.
 
 The server is stateless: each request stands alone, so a client checks on a session by calling `get_session` again rather than waiting for a notification. An administrator can turn MCP off under **Settings › API policy**. Tokens keep working with the API directly, including those apps received by signing in, unless the administrator also turns OAuth sign-in off, which stops those.
-
-### Local server (deprecated)
-
-The repository also contains a local stdio server with the same tools, in `packages/mcp-server`. It will be removed once the hosted server covers everything it does; prefer the hosted URL above. To run it, build it from a checkout and register it:
-
-```bash
-npm run build -w @open-inspect/shared
-npm run build -w @open-inspect/mcp-server
-claude mcp add open-inspect \
-  --env OPEN_INSPECT_CONTROL_PLANE_URL=https://<your-control-plane> \
-  --env OPEN_INSPECT_TOKEN=oi_pat_... \
-  -- node /absolute/path/to/packages/mcp-server/dist/index.js
-```
-
-Its control plane URL must use `https://`; plain `http://` is accepted only for a loopback address such as `localhost`. Set `OPEN_INSPECT_WEB_APP_URL` to your web app's URL to have it return session links too.
 
 ## What it can do
 

@@ -1,15 +1,13 @@
 /**
- * How a tool is presented and run, whichever MCP server registers it.
- *
- * The hosted `/mcp` route and the local stdio server use different SDK versions, so each does its
- * own registration, but both describe a tool and turn its outcome into a result through these
- * helpers. A client then sees the same tool, and the same refusal text, from either server.
+ * How a tool is presented to a client and how its outcome becomes a result: its description,
+ * annotations, and refusal text. Kept apart from the SDK wiring in `./server`, so they can be
+ * tested without a transport.
  */
 
 import { ControlPlaneError, MISSING_PERMISSION_HINT, type ControlPlaneClient } from "./client";
 import type { ToolDefinition } from "./definition";
 
-/** The name and version both servers report to clients. */
+/** The name and version the server reports to clients. */
 export const MCP_SERVER_INFO = { name: "open-inspect", version: "0.1.0" } as const;
 
 /** The description a client shows the model, naming the grant the tool needs. */
@@ -32,7 +30,7 @@ export function toolAnnotations(tool: ToolDefinition): {
   };
 }
 
-/** An MCP tool result. Indexable, as the SDKs' result types are, so either SDK accepts it. */
+/** An MCP tool result. Indexable, as the SDK's result type is, so the SDK accepts it. */
 export type ToolCallOutcome = {
   [key: string]: unknown;
   content: { type: "text"; text: string }[];

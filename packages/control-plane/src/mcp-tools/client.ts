@@ -1,16 +1,14 @@
 /**
  * Control-plane client for the MCP tools.
  *
- * Authenticates with a personal access token the user issued to themselves in the web UI. The
- * control plane resolves it to that user and narrows the user's permissions to the token's grant,
- * so what this client can do is decided there, not here: a route refuses the token unless it
- * accepts tokens, and a permission check fails unless the token was granted the permission.
+ * Authenticates with the personal access token the MCP client presented. The control plane
+ * resolves it to its user and narrows the user's permissions to the token's grant, so what this
+ * client can do is decided there, not here: a route refuses the token unless it accepts tokens,
+ * and a permission check fails unless the token was granted the permission.
  *
- * Two servers use it. The local stdio server sends each request over the network, so the token
- * is a bearer credential on the wire: the base URL has to be `https:`, or a loopback host where
- * nothing leaves the machine, and redirects are refused rather than followed. The hosted `/mcp`
- * route instead hands each request to the control plane's own router in-process, carrying the
- * same token, so every route admits it exactly as it would a direct call.
+ * Requests never reach the network. The hosted `/mcp` route hands each one to the control plane's
+ * own router in-process, carrying the same token, so every route admits it exactly as it would a
+ * direct call.
  */
 
 import { isPersonalAccessTokenFormat } from "@open-inspect/shared/types/personal-access-tokens";
@@ -40,11 +38,10 @@ export interface ControlPlaneClientConfig {
   token: string;
   timeoutMs?: number;
   /**
-   * Where requests go instead of the network. The hosted server passes the control plane's own
-   * router, so no request leaves the process and the base URL is only the origin requests are
-   * addressed to. Omitted, requests are sent with `fetch` and the base URL must be secure.
+   * Where requests go: the control plane's own router, so no request leaves the process and the
+   * base URL is only the origin requests are addressed to.
    */
-  fetch?: ControlPlaneFetch;
+  fetch: ControlPlaneFetch;
   /**
    * The web app's URL, which session links are built on. Omitted or unusable, tools return no
    * link rather than a wrong one.
@@ -60,43 +57,7 @@ interface RequestOptions {
   headers?: Record<string, string>;
 }
 
-/**
- * Hosts for which plain `http:` is accepted. The token travels in an `Authorization` header on
- * every request, so cleartext is only safe when the request cannot leave the machine. `URL`
- * reports an IPv6 host with its brackets.
- */
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/**
- * Resolve the configured base URL, refusing one that would transmit the token in cleartext.
- * Checked before it is stored rather than at each `fetch`, so a misconfigured server fails at
- * startup instead of leaking on its first call.
- */
-function requireSecureBaseUrl(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new ControlPlaneError(`Control plane URL is not a valid URL: ${value}`, null);
-  }
-  const secure =
-    url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname));
-  if (!secure) {
-    throw new ControlPlaneError(
-      `Control plane URL must use https (plain http only for a loopback host): ${value}`,
-      null
-    );
-  }
-  if (url.search || url.hash) {
-    throw new ControlPlaneError(
-      `Control plane URL must not have a query or fragment: ${value}`,
-      null
-    );
-  }
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-}
-
-/** A base URL without a trailing slash, for requests that never leave the process. */
+/** The origin requests are addressed to, without a trailing slash. */
 function baseUrlOf(value: string): string {
   let url: URL;
   try {
@@ -193,7 +154,7 @@ export class ControlPlaneClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly timeoutMs: number;
-  private readonly transport: ControlPlaneFetch | undefined;
+  private readonly transport: ControlPlaneFetch;
   /** The web app's base URL for session links, or null when none is configured. */
   readonly webAppUrl: string | null;
 
@@ -202,12 +163,11 @@ export class ControlPlaneClient {
     private readonly signal?: AbortSignal
   ) {
     this.transport = config.fetch;
-    // An in-process request never reaches the network, so only the network path needs https.
-    this.baseUrl = config.fetch ? baseUrlOf(config.baseUrl) : requireSecureBaseUrl(config.baseUrl);
+    this.baseUrl = baseUrlOf(config.baseUrl);
     if (!isPersonalAccessTokenFormat(config.token)) {
-      // The value itself is never echoed: it may be a real credential pasted into the wrong place.
+      // The value itself is never echoed: it may be a real credential sent in the wrong place.
       throw new ControlPlaneError(
-        "OPEN_INSPECT_TOKEN is not a personal access token (expected oi_pat_ followed by 64 hex characters)",
+        "The token is not a personal access token (expected oi_pat_ followed by 64 hex characters)",
         null
       );
     }
@@ -305,27 +265,15 @@ export class ControlPlaneClient {
         signal,
       };
       const exchange = async () => {
-        const answered = this.transport
-          ? // In-process: nothing is followed, and Workers refuses `redirect: "error"` on a Request.
-            await this.transport(new Request(url.toString(), init))
-          : await fetch(url.toString(), {
-              ...init,
-              // A redirect would carry the bearer token to wherever the response points. The
-              // control plane never redirects an API call, so one means something in between is
-              // misbehaving.
-              redirect: "error",
-            });
-        // Inside the same timer as the fetch: `fetch` resolves on headers, so a control plane that
-        // sends headers and then stalls the body would hang the tool call if the timeout ended
-        // here.
+        const answered = await this.transport(new Request(url.toString(), init));
+        // Inside the same timer as the request: the router can answer with headers and then stall
+        // the body, which would hang the tool call if the timeout ended here.
         return { answered, text: await readCapped(answered, signal) };
       };
-      // The network honours the signal itself. The in-process router does not, so the timeout and
-      // cancellation are enforced around it instead: the caller stops waiting, though a route that
-      // already started a write may still finish it.
-      ({ answered: response, text: body } = this.transport
-        ? await untilAborted(exchange(), signal)
-        : await exchange());
+      // The in-process router does not honour the signal, so the timeout and cancellation are
+      // enforced around it instead: the caller stops waiting, though a route that already started
+      // a write may still finish it.
+      ({ answered: response, text: body } = await untilAborted(exchange(), signal));
     } catch (cause) {
       this.signal?.throwIfAborted();
       // A cap breach already says exactly what happened; rewrapping it would hide that.

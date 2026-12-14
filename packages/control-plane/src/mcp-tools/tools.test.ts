@@ -18,7 +18,7 @@ import { PERMISSION_IDS } from "@open-inspect/shared/rbac";
 import { TOOL_READ_SCOPES } from "./permissions";
 import type { ToolDefinition } from "./definition";
 import { TOOLS } from "./tools";
-import { fakeToolClient as fakeClient } from "./tool-surface.test-support";
+import { fakeToolClient as fakeClient } from "./fake-tool-client.test-support";
 
 function tool(name: string): ToolDefinition {
   const found = TOOLS.find((candidate) => candidate.name === name);
