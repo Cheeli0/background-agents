@@ -16,6 +16,14 @@ server, cancelling a tool call that writes in several steps, such as `create_ses
 import, does not stop its later steps. See
 [MCP server](packages/docs/content/docs/integrations/mcp-server.mdx).
 
+**GPT-6.3 Astra on the Codex harness.** `openai/gpt-6.3-astra` now runs on the Codex harness as well
+as OpenCode. See [Choosing a model](packages/docs/content/docs/models/choosing-a-model.mdx#openai).
+
+## December 12, 2026
+
+**Updated sandbox toolchain.** Prebuilt sandboxes update pinned tools including OpenCode 2.5.1,
+Codex 0.177.4, Chrome 159, and pnpm 12. See [sandbox images](packages/sandbox-images/README.md).
+
 ## December 11, 2026
 
 **GPT-6.3 Astra and model catalog sync.** Adds `openai/gpt-6.3-astra`, `opencode/amazon-ergo-1.0`,
@@ -25,12 +33,31 @@ and `opencode/qwen3.8-omni-flash` to the model catalog, and removes deprecated m
 `opencode/gemini-4-argon` (mapped to `opencode/gemini-4-carbon`), and `opencode-go/gemini-4-argon`
 (falls back to the deployment default, as no other Gemini model is available on OpenCode Go).
 
+**Web intents for new sessions.** Links with query parameters (`prompt`, `repository`, `harness`,
+`model`) prefill the new-session form without starting a session. See
+[Web intents](packages/docs/content/docs/integrations/web-intents.mdx).
+
 ## December 9, 2026
+
+**Require linked GitHub account for Slack sessions.** Administrators can restrict Slack-started
+sessions to users with a linked GitHub account under **Settings › Integrations › Slack**. See
+[Slack](packages/docs/content/docs/integrations/slack.mdx).
 
 **GitHub mentions on PRs from workspace-owned sessions.** When the workspace requires a team for new
 sessions, mentions on a PR opened by a workspace-owned session (such as a workspace automation) now
 route to the sender's team instead of failing. If no team can be chosen, the bot replies on the PR
 instead of reacting with no session.
+
+**Hosted MCP endpoint moves to the web app.** The hosted `/mcp` server is now served by the web app
+instead of the control plane, so existing MCP clients configured with the control plane URL must
+switch to `https://<your-web-app>/mcp` (shown in **Settings › Access tokens**). See
+[MCP server](packages/docs/content/docs/integrations/mcp-server.mdx).
+
+## December 8, 2026
+
+**Connected profile tags and member detail view.** Workspace access shows each member's connected
+accounts and links to a detail page with their linked identities, teams, and account details. See
+[Workspace access and roles](packages/docs/content/docs/administration/workspace-access.mdx#managing-members).
 
 ## December 7, 2026
 
@@ -40,6 +67,10 @@ and the legacy scoped OAuth refresh is removed.
 **Upgrade note (provider cleanup).** `OPENAI_OAUTH_*` and `XAI_OAUTH_*` secrets are no longer read;
 after upgrading, run the secret migration in Settings > Migrations and reconnect accounts that used
 scoped secrets.
+
+**Multi-repository GitHub event automations.** A GitHub Event automation can watch up to 10
+repositories instead of one. See
+[GitHub event triggers](packages/docs/content/docs/automations/github-events.mdx#repositories-and-event-type).
 
 **Amazon Bedrock model provider.** Run Amazon Ergo and Nova models on OpenCode with a Bedrock API
 key or the sandbox's AWS default credentials.
