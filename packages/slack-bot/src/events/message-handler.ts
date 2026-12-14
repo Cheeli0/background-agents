@@ -1,4 +1,5 @@
 import {
+  applyMentionPolicy,
   escapeMrkdwnText,
   addReaction,
   getChannelInfo,
@@ -32,8 +33,9 @@ import { createLogger } from "../logger";
 import { fetchInteractiveThreadContext } from "../interactive-thread-context";
 import {
   buildWorkingMessage,
+  createStartingStatus,
   formatHarnessModelRefusal,
-  scheduleStartingStatus,
+  type StartingStatus,
 } from "../messages/blocks";
 import {
   formatAttributedRequest,
@@ -43,7 +45,11 @@ import {
 } from "../messages/context";
 import { storePendingRequest } from "../pending-requests/pending-request-store";
 import { deliverPrompt } from "../sessions/prompt-delivery";
-import { checkPublicationAccess, enrollActor } from "../sessions/control-plane-client";
+import {
+  checkPublicationAccess,
+  enrollActor,
+  readSessionWork,
+} from "../sessions/control-plane-client";
 import {
   announceLaunchedSession,
   loadAuthoritativeSlackLaunchSettings,
@@ -95,12 +101,23 @@ const log = createLogger("handler");
 
 interface IncomingMessageContent {
   text: string;
+  /** The request text with its line breaks kept, for the Slack session title. */
+  title?: string;
   inlinePromptOptions: InlinePromptOptions;
   inlineFlagError?: string;
   /** Images attached to the Slack message, normalized at event ingress. */
   images: SlackImageAttachment[];
   /** Quoted bodies, provenance, and files recovered from explicit Slack shares. */
   forwarded: ForwardedMessages;
+}
+
+/**
+ * The request's text for the session title. `stripMentions` joins lines, and
+ * Slack titles the session with the first one, so this keeps them.
+ */
+function requestTitle(rawText: string): string | undefined {
+  const parsed = parseInlinePromptFlags(applyMentionPolicy(rawText, "strip"));
+  return parsed.ok && parsed.text ? parsed.text : undefined;
 }
 
 function hasRunnableContent(content: IncomingMessageContent): boolean {
@@ -116,6 +133,7 @@ function parseMessageEventContent(
   const forwarded = collectForwardedMessages(event.attachments);
   return {
     text: parsedFlags.ok ? parsedFlags.text : "",
+    title: requestTitle(event.text),
     images: toImageAttachments([...(event.files ?? []), ...forwarded.files], traceId),
     forwarded,
     inlinePromptOptions: parsedFlags.ok ? parsedFlags.options : EMPTY_INLINE_PROMPT_OPTIONS,
@@ -159,7 +177,7 @@ interface IncomingMessageParams {
   channelDescription?: string;
   env: Env;
   traceId?: string;
-  scheduleBackground: BackgroundTaskScheduler;
+  startingStatus: StartingStatus;
 }
 
 /** A `stop` carries the notice that tells the thread why; posting it is the caller's choice. */
@@ -251,7 +269,7 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
     channelDescription,
     env,
     traceId,
-    scheduleBackground,
+    startingStatus,
   } = params;
   const { text: messageText, images, forwarded, inlinePromptOptions, inlineFlagError } = content;
   const hasInlineOverrides = hasInlinePromptOptions(inlinePromptOptions);
@@ -283,6 +301,17 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
 
   if (admission.kind === "followUp") {
     const { session: existingSession, threadTs } = admission;
+    // A refused follow-up starts no turn. It takes back the status it showed,
+    // unless the session's own turn is still running or queued.
+    const refused = () =>
+      startingStatus.clear(async () => {
+        // A thread this refusal closed takes only `closed`, which also removes
+        // the stop button its `processing` showed.
+        if ((await lookupThreadSession(env, channel, threadTs))?.closed) return "closed";
+        return (await readSessionWork(env, existingSession.sessionId, channel, traceId)) === "busy"
+          ? "keep"
+          : "active";
+      });
     let turnPlan: ResolvedTurnPlan | undefined;
     if (hasInlineOverrides) {
       const availability = await getAuthoritativeModelAvailability(env, traceId);
@@ -290,7 +319,7 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
         await postMessage(env.SLACK_BOT_TOKEN, channel, MODEL_PREFERENCES_UNAVAILABLE_MESSAGE, {
           thread_ts: threadTs,
         });
-        return;
+        return refused();
       }
       const resolvedTurn = resolveInlinePromptOptions(
         inlinePromptOptions,
@@ -306,12 +335,12 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
         await postMessage(env.SLACK_BOT_TOKEN, channel, resolvedTurn.error, {
           thread_ts: threadTs,
         });
-        return;
+        return refused();
       }
       turnPlan = resolvedTurn.turnPlan;
     }
     if (hasInlineOverrides) {
-      scheduleStartingStatus(scheduleBackground, env, channel, threadTs, traceId);
+      startingStatus.show(threadTs, content.title);
     }
     const callbackContext: CallbackContext = {
       source: "slack",
@@ -343,12 +372,13 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
     ]);
     if (!enrollment.ok) {
       await postMessage(env.SLACK_BOT_TOKEN, channel, enrollment.refusal, { thread_ts: threadTs });
-      return;
+      return refused();
     }
     const { actor } = enrollment;
     const interimContext = interimHistory
       ? formatInterimThreadContext(interimHistory.messages)
       : "";
+    await startingStatus.written();
     const promptResult = await deliverPrompt(env, {
       sessionId: existingSession.sessionId,
       content:
@@ -395,17 +425,17 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
       await postMessage(env.SLACK_BOT_TOKEN, channel, THREAD_CLOSED_MESSAGE, {
         thread_ts: threadTs,
       });
-      return;
+      return refused();
     }
     // An image-only follow-up that lost every image sends no prompt; the
     // user was already told inside deliverPrompt.
-    if (promptResult.reason === "no_images_delivered") return;
+    if (promptResult.reason === "no_images_delivered") return refused();
     if (promptResult.reason === "provider_not_connected") {
       // The control plane names the provider and where to connect it.
       await postMessage(env.SLACK_BOT_TOKEN, channel, escapeMrkdwnText(promptResult.message), {
         thread_ts: threadTs,
       });
-      return;
+      return refused();
     }
     if (promptResult.reason === "harness_model_incompatible") {
       await postMessage(
@@ -414,7 +444,7 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
         formatHarnessModelRefusal(promptResult.message),
         { thread_ts: threadTs }
       );
-      return;
+      return refused();
     }
     if (promptResult.reason === "transient") {
       await postMessage(
@@ -423,13 +453,13 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
         "Sorry, I couldn't send your follow-up. Please try again.",
         { thread_ts: threadTs }
       );
-      return;
+      return refused();
     }
     if (promptResult.reason === "forbidden") {
       await postMessage(env.SLACK_BOT_TOKEN, channel, "you do not have access to this session", {
         thread_ts: threadTs,
       });
-      return;
+      return refused();
     }
     // Actor-concealed 404s must not disable a thread that remains publishable for the channel.
     if (
@@ -444,11 +474,16 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
       await closeThreadSession(env, channel, threadTs, existingSession.sessionId);
     }
     await postMessage(env.SLACK_BOT_TOKEN, channel, THREAD_CLOSED_MESSAGE, { thread_ts: threadTs });
-    return;
+    return refused();
   }
 
+  // From here the request launches a new session. Any exit before the launch
+  // commits starts no turn, so it takes back the status the request showed.
   const binding = await resolveChannelBinding(env, channel, threadTs || ts, traceId);
-  if (!binding) return;
+  if (!binding) {
+    startingStatus.clear();
+    return;
+  }
   const { teamId } = binding;
   let launchSettings: SlackLaunchSettings | undefined;
   let launchPlan: SessionLaunchPlan | undefined;
@@ -484,7 +519,7 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
       return;
     }
     launchPlan = launchPlanFromTurn(resolvedTurn.turnPlan);
-    scheduleStartingStatus(scheduleBackground, env, channel, threadTs || ts, traceId);
+    startingStatus.show(threadTs || ts, content.title);
   }
 
   const [enrollment, threadHistory] = await Promise.all([
@@ -500,6 +535,7 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
       : undefined,
   ]);
   if (!enrollment.ok) {
+    startingStatus.clear();
     await postMessage(env.SLACK_BOT_TOKEN, channel, enrollment.refusal, {
       thread_ts: threadTs || ts,
     });
@@ -522,6 +558,8 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
     traceId
   );
   if (result.needsClarification || !result.target) {
+    // The picker shows the status again once someone chooses a target.
+    startingStatus.clear();
     const catalog = await loadTargetCatalog(env, traceId, channel, user);
     const clarificationThreadTs = threadTs || ts;
     const requestId = crypto.randomUUID();
@@ -584,7 +622,8 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
     blocks: ack.blocks,
   });
   const ackTs = ackResult.ok ? ackResult.ts : undefined;
-  scheduleStartingStatus(scheduleBackground, env, channel, threadKey, traceId);
+  startingStatus.show(threadKey, content.title);
+  await startingStatus.written();
   const sessionResult = await startSessionAndSendPrompt(env, {
     target: result.target,
     teamId,
@@ -603,12 +642,14 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
     launchSettings,
     traceId,
   });
-  if (!sessionResult) return;
+  if (!sessionResult) {
+    startingStatus.clear();
+    return;
+  }
   if (ackTs) {
     await announceLaunchedSession(
       env,
       { channel, threadTs: threadKey, ackTs, ownerUserId: user, session: sessionResult },
-      scheduleBackground,
       traceId
     );
   }
@@ -649,9 +690,11 @@ export async function handleAppMention(
   }
   const parsedFlags = parseInlinePromptFlags(stripMentions(event.text));
   const messageText = parsedFlags.ok ? parsedFlags.text : "";
+  const title = requestTitle(event.text);
   const threadKey = event.thread_ts || event.ts;
+  const startingStatus = createStartingStatus(scheduleBackground, env, event.channel, traceId);
   if (messageText && parsedFlags.ok && !hasInlinePromptOptions(parsedFlags.options))
-    scheduleStartingStatus(scheduleBackground, env, event.channel, threadKey, traceId);
+    startingStatus.show(threadKey, title);
 
   // app_mention events don't carry the message's `files` array and may arrive
   // without its `attachments`, so when either is missing we recover the message
@@ -699,6 +742,7 @@ export async function handleAppMention(
   const images = toImageAttachments([...details.files, ...forwarded.files], traceId);
   const content: IncomingMessageContent = {
     text: messageText,
+    title,
     images,
     forwarded,
     inlinePromptOptions: parsedFlags.ok ? parsedFlags.options : EMPTY_INLINE_PROMPT_OPTIONS,
@@ -710,7 +754,7 @@ export async function handleAppMention(
     !messageText &&
     hasRunnableContent(content)
   ) {
-    scheduleStartingStatus(scheduleBackground, env, event.channel, threadKey, traceId);
+    startingStatus.show(threadKey, title);
   }
   await handleIncomingMessage({
     content,
@@ -722,7 +766,7 @@ export async function handleAppMention(
     ...describeChannel(channelInfo),
     env,
     traceId,
-    scheduleBackground,
+    startingStatus,
   });
 }
 
@@ -757,14 +801,9 @@ export async function handleDirectMessage(
     return;
   }
   const content = parseMessageEventContent(event, traceId);
+  const startingStatus = createStartingStatus(scheduleBackground, env, event.channel, traceId);
   if (showsStartingStatusNow(content)) {
-    scheduleStartingStatus(
-      scheduleBackground,
-      env,
-      event.channel,
-      event.thread_ts || event.ts,
-      traceId
-    );
+    startingStatus.show(event.thread_ts || event.ts, content.title);
   }
   await handleIncomingMessage({
     content,
@@ -775,7 +814,7 @@ export async function handleDirectMessage(
     threadTs: event.thread_ts,
     env,
     traceId,
-    scheduleBackground,
+    startingStatus,
   });
 }
 
@@ -861,8 +900,9 @@ export async function handleUntaggedThreadReply(
   if (!admitted) return false;
 
   const { admission, content } = admitted;
+  const startingStatus = createStartingStatus(scheduleBackground, env, reply.channel, traceId);
   if (showsStartingStatusNow(content)) {
-    scheduleStartingStatus(scheduleBackground, env, reply.channel, reply.threadTs, traceId);
+    startingStatus.show(reply.threadTs, content.title);
   }
   const channelInfo = await getChannelInfo(env.SLACK_BOT_TOKEN, reply.channel).catch(
     () => undefined
@@ -877,7 +917,7 @@ export async function handleUntaggedThreadReply(
     ...describeChannel(channelInfo),
     env,
     traceId,
-    scheduleBackground,
+    startingStatus,
   });
   return true;
 }

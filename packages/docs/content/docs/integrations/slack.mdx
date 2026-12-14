@@ -220,6 +220,14 @@ When a request is accepted, OpenInspect posts a working reply in the thread and 
 
 If the agent created a branch but no pull request, Slack may also show a **Create PR** button. Detailed event logs stay in the web session.
 
+### While the agent works
+
+Each thread is a Slack agent session. It appears in your sessions list, titled with the first line of the request. While a turn runs, Slack shows its working indicator with a stop button. Clicking it stops the session as you, so you need permission to stop it.
+
+Once the agent starts using tools, a progress message lists what it is doing as a checklist and updates about every three seconds. When the turn ends, the checklist shows whether it finished, failed, or was stopped.
+
+The stop button needs the `agent_session_stopped` bot event. Existing installs must add it under **Event Subscriptions**.
+
 Generated PNG, JPEG, WebP, or MP4 session artifacts are attached to the completion: at most five files, 10 MiB per file, 25 MiB total. Anything beyond that stays available through **View Session**. Files merely written into the repository are not uploaded. Media delivery needs the Slack app's `files:write` scope and a one-time reinstall.
 
 ## App Home preferences

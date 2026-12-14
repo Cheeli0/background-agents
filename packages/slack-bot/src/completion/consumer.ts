@@ -1,6 +1,6 @@
 import type { Env } from "../types";
 import { createLogger } from "../logger";
-import { processSlackCompletion } from "./delivery";
+import { endSlackTurn, processSlackCompletion } from "./delivery";
 import { slackCompletionJobSchema } from "./job";
 
 const log = createLogger("completion-consumer");
@@ -25,6 +25,10 @@ export async function consumeSlackCompletions(
       const result = await processSlackCompletion(parsed.data, env);
       if (result?.kind === "retry") {
         message.retry();
+        // The agent's turn is over even though its reply is not posted yet, and
+        // the last retry may never come back here, so end the turn now. Ending
+        // it again on a later attempt changes nothing.
+        await endSlackTurn(parsed.data, env);
         continue;
       }
     } catch (error) {
@@ -37,5 +41,7 @@ export async function consumeSlackCompletions(
     }
     // An unhandled failure has unknown publication state. Only an explicit safe result permits replay.
     message.ack();
+    // Acked either way, so the turn is over in Slack too.
+    await endSlackTurn(parsed.data, env);
   }
 }

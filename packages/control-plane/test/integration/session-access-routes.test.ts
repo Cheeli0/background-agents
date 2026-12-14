@@ -387,6 +387,8 @@ describe("HTTP session access by enforcement mode", () => {
       await bindSlackChannel(team.id);
       const path = `/sessions/${sessionName}/events?channel=slack:C1&purpose=slack-post`;
       expect((await fetchMode(path, mode, { service: "slack-bot" })).status).toBe(200);
+      const workPath = `/sessions/${sessionName}/messages?status=pending&limit=1&channel=slack:C1&purpose=slack-post`;
+      expect((await fetchMode(workPath, mode, { service: "slack-bot" })).status).toBe(200);
       await env.DB.prepare(
         "UPDATE team_channel_bindings SET team_id = ? WHERE provider = 'slack' AND external_id = 'C1'"
       )
@@ -400,7 +402,7 @@ describe("HTTP session access by enforcement mode", () => {
         ).status
       ).toBe(200);
       const runtime = vi.spyOn(env.SESSION, "get");
-      for (const resource of ["events", "artifacts", "media/artifact_1"]) {
+      for (const resource of ["events", "artifacts", "media/artifact_1", "messages"]) {
         expect(
           (
             await fetchMode(

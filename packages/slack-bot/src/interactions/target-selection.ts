@@ -11,7 +11,7 @@ import { fetchInteractiveThreadContext } from "../interactive-thread-context";
 import { createLogger } from "../logger";
 import { resolveChannelBinding } from "../channel-bindings";
 import { lookupThreadSession, THREAD_CLOSED_MESSAGE } from "../sessions/thread-session-store";
-import { buildWorkingMessage, scheduleStartingStatus } from "../messages/blocks";
+import { buildWorkingMessage, createStartingStatus } from "../messages/blocks";
 import { formatAttributedRequest } from "../messages/context";
 import {
   deleteLegacyPendingRequest,
@@ -271,7 +271,9 @@ export async function handleTargetSelection(
     target_kind: target.kind,
     target_id: targetId(target),
   });
-  scheduleStartingStatus(scheduleBackground, env, channel, threadKey, traceId);
+  const startingStatus = createStartingStatus(scheduleBackground, env, channel, traceId);
+  // Newer records hold the request text itself; older ones hold the attributed prompt.
+  startingStatus.show(threadKey, unattributedPrompt ? message : undefined);
   const ack = buildWorkingMessage();
   const ackResult = await postMessage(env.SLACK_BOT_TOKEN, channel, ack.text, {
     thread_ts: threadKey,
@@ -283,6 +285,7 @@ export async function handleTargetSelection(
   const messageText = unattributedPrompt
     ? formatAttributedRequest(actor.senderLabel, message, unattributedPrompt.forwardedMessages)
     : message;
+  await startingStatus.written();
   const sessionResult = await startSessionAndSendPrompt(env, {
     target,
     teamId,
@@ -306,7 +309,10 @@ export async function handleTargetSelection(
   // A failed launch leaves the pending request in place and tells the user to
   // try again, so the picker is their retry control: only retire it once the
   // launch has committed.
-  if (!sessionResult) return;
+  if (!sessionResult) {
+    startingStatus.clear();
+    return;
+  }
 
   // Retire the authoritative state first. The Slack call below can burn the
   // client's full request timeout, and a concurrent click that reads a
@@ -321,7 +327,6 @@ export async function handleTargetSelection(
     await announceLaunchedSession(
       env,
       { channel, threadTs: threadKey, ackTs, ownerUserId: userId, session: sessionResult },
-      scheduleBackground,
       traceId
     );
   }

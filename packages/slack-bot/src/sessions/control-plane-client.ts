@@ -348,3 +348,89 @@ export async function sendPrompt(
     return { ok: false, reason: "transient" };
   }
 }
+
+export type StopSessionResult = "stopped" | "forbidden" | "not_found" | "error";
+
+/**
+ * Stop a session's running turn as `slack:<userId>`. The control plane's
+ * `lifecycle` permission decides whether that person may stop it.
+ */
+export async function stopSession(
+  env: ControlPlaneEnv,
+  sessionId: string,
+  slackUserId: string,
+  traceId?: string
+): Promise<StopSessionResult> {
+  const base = { trace_id: traceId, session_id: sessionId, slack_user_id: slackUserId };
+  try {
+    const response = await signedControlPlaneFetch(
+      env,
+      {
+        method: "POST",
+        url: `https://internal/sessions/${encodeURIComponent(sessionId)}/stop`,
+        actor: `slack:${slackUserId}`,
+        traceId,
+      },
+      { signal: AbortSignal.timeout(OUTBOUND_REQUEST_TIMEOUT_MS) }
+    );
+    if (response.ok) return "stopped";
+    log.warn("control_plane.stop_session", { ...base, http_status: response.status });
+    if (response.status === 401 || response.status === 403) return "forbidden";
+    if (response.status === 404) return "not_found";
+    return "error";
+  } catch (error) {
+    log.warn("control_plane.stop_session", {
+      ...base,
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
+    return "error";
+  }
+}
+
+/** Whether a session has a turn running or waiting to run. */
+export type SessionWork = "busy" | "idle" | "unknown";
+
+const messagePageSchema = z.object({ messages: z.array(z.unknown()) });
+
+/**
+ * Read whether the session has a turn running or queued, as the channel's
+ * publisher. Slack's session status must only leave `processing` when nothing
+ * is: a turn ending or being stopped says nothing about a follow-up queued
+ * behind it.
+ */
+export async function readSessionWork(
+  env: ControlPlaneEnv,
+  sessionId: string,
+  channel: string,
+  traceId?: string
+): Promise<SessionWork> {
+  const countOf = async (status: "pending" | "processing") => {
+    const url = new URL(`https://internal/sessions/${encodeURIComponent(sessionId)}/messages`);
+    url.searchParams.set("status", status);
+    // Only Slack prompts: a web prompt's completion never clears Slack's status.
+    url.searchParams.set("source", "slack");
+    url.searchParams.set("limit", "1");
+    url.searchParams.set("channel", `slack:${channel}`);
+    url.searchParams.set("purpose", "slack-post");
+    const response = await signedControlPlaneFetch(
+      env,
+      { method: "GET", url: url.toString(), traceId },
+      { signal: AbortSignal.timeout(OUTBOUND_REQUEST_TIMEOUT_MS) }
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return messagePageSchema.parse(await response.json()).messages.length;
+  };
+  try {
+    // Pending first: a prompt dispatched between the reads is then seen as
+    // processing. Read concurrently, it could miss both.
+    if ((await countOf("pending")) > 0) return "busy";
+    return (await countOf("processing")) > 0 ? "busy" : "idle";
+  } catch (error) {
+    log.warn("control_plane.session_work", {
+      trace_id: traceId,
+      session_id: sessionId,
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
+    return "unknown";
+  }
+}

@@ -457,7 +457,12 @@ sessionRuntimeProxyRoutes.get(
   "/sessions/:id/messages",
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
-    authorization: requireSession("read"),
+    authorization: requireSession("read", {
+      // slack-bot: reads whether a Slack prompt is still queued or running
+      // before it clears the thread's Slack status, from a completion or a stop
+      // event, with no actor to assert. Only as a channel-scoped publication read.
+      actorlessGrants: [{ service: "slack-bot", slackPostOnly: true }],
+    }),
     personalAccessTokens: "accept",
   }),
   (c) =>

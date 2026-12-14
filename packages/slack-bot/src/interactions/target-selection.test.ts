@@ -40,10 +40,16 @@ vi.mock(import("@open-inspect/shared/slack"), async (importOriginal) => ({
   updateMessage: vi.fn(async () => ({ ok: true as const })),
 }));
 
+const startingStatus = vi.hoisted(() => ({
+  show: vi.fn(),
+  clear: vi.fn(),
+  written: vi.fn(async () => undefined),
+}));
+
 vi.mock("../messages/blocks", () => ({
   buildWorkingMessage: vi.fn(() => ({ text: "Starting work...", blocks: [] })),
   formatSessionDefaultsNotice: vi.fn(() => undefined),
-  scheduleStartingStatus: vi.fn(),
+  createStartingStatus: vi.fn(() => startingStatus),
 }));
 
 vi.mock("../pending-requests/pending-request-store", () => ({
@@ -427,13 +433,14 @@ describe("handleTargetSelection", () => {
         ownerUserId: "U123",
         session: expect.objectContaining({ sessionId: "session-1" }),
       },
-      expect.any(Function),
       "trace-1"
     );
   });
 
   it("keeps the picker as a retry control when the launch fails", async () => {
-    vi.mocked(getPendingRequest).mockResolvedValue(pendingRequest());
+    vi.mocked(getPendingRequest).mockResolvedValue(
+      pendingRequest({ unattributedPrompt: { forwardedMessages: [] } })
+    );
     // Once: clearAllMocks keeps implementations, so a persistent override would
     // leak into later tests.
     vi.mocked(startSessionAndSendPrompt).mockResolvedValueOnce(null);
@@ -443,6 +450,9 @@ describe("handleTargetSelection", () => {
     expect(updateMessage).not.toHaveBeenCalled();
     // The pending request survives too, so a retry can still resolve.
     expect(deletePendingRequest).not.toHaveBeenCalled();
+    // Nothing runs, so the working status the selection showed is taken back.
+    expect(startingStatus.show).toHaveBeenCalledWith("111.222", "Fix the deploy");
+    expect(startingStatus.clear).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the session when the clarification message can no longer be updated", async () => {

@@ -1,6 +1,7 @@
 import { publishAppHome } from "../app-home";
 import { handleChannelTrigger } from "../channel-trigger";
 import { isDmDispatchable } from "../dm-utils";
+import { AGENT_SESSION_STOPPED_EVENT, handleAgentSessionStopped } from "./session-stopped";
 import type { BackgroundTaskScheduler, Env } from "../types";
 import {
   handleAppMention,
@@ -28,6 +29,16 @@ export async function handleSlackEvent(
     // may still trigger an automation that opted in to bot messages; the channel
     // trigger excludes this bot's own posts.
     if (event.type === "message") await handleChannelTrigger(event, env, traceId);
+    return;
+  }
+  if (event.type === AGENT_SESSION_STOPPED_EVENT) {
+    if (event.channel && event.thread_ts && event.user) {
+      await handleAgentSessionStopped(
+        { channel: event.channel, thread_ts: event.thread_ts, user: event.user },
+        env,
+        traceId
+      );
+    }
     return;
   }
   if (event.type === "app_home_opened" && event.tab === "home" && event.user) {

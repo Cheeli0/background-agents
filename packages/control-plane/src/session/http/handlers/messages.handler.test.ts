@@ -307,6 +307,7 @@ describe("MessagesHandler", () => {
       cursor: { createdAt: 1000, id: "m1" },
       limit: 50,
       status: null,
+      source: null,
     });
 
     handler.listMessages(new URL("http://internal/internal/messages?cursor=1000"));
@@ -314,6 +315,7 @@ describe("MessagesHandler", () => {
       cursor: { createdAt: 1000 },
       limit: 50,
       status: null,
+      source: null,
     });
   });
 
@@ -436,6 +438,26 @@ describe("MessagesHandler", () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "Invalid message status: invalid" });
+  });
+
+  it("filters messages by source, and refuses an unknown one", async () => {
+    const { handler, messageService } = createHandler();
+    vi.mocked(messageService.listMessages).mockReturnValue({ messages: [], hasMore: false });
+
+    const response = handler.listMessages(
+      new URL("http://internal/internal/messages?status=pending&source=slack&limit=1")
+    );
+    expect(response.status).toBe(200);
+    expect(messageService.listMessages).toHaveBeenCalledWith({
+      cursor: null,
+      limit: 1,
+      status: "pending",
+      source: "slack",
+    });
+
+    const invalid = handler.listMessages(new URL("http://internal/internal/messages?source=fax"));
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: "Invalid message source: fax" });
   });
 
   it("returns listMessages response", async () => {

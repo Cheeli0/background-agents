@@ -1,241 +1,231 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  formatToolStatus,
-  normalizeStatusText,
-  setAssistantThreadStatus,
-  truncateStatusPart,
+  formatSessionTitle,
+  setAgentSessionStatus,
+  setAgentSessionStatusBestEffort,
 } from "./activity-status";
+import { closeThreadSession } from "./sessions/thread-session-store";
+import type { Env } from "./types";
 
-describe("formatToolStatus", () => {
-  it.each([
-    ["Read", { file_path: "src/auth.ts" }, "Reading src/auth.ts"],
-    ["read", { path: "auth.ts" }, "Reading auth.ts"],
-    ["read", { filePath: "src/opencode.ts" }, "Reading src/opencode.ts"],
-    [
-      "read",
-      {
-        filePath:
-          "/workspace/background-agents/packages/control-plane/src/session/durable-object.ts",
-      },
-      "Reading src/session/durable-object.ts",
-    ],
-    ["read_file", { filepath: "lib/auth.ts" }, "Reading lib/auth.ts"],
-    ["Edit", { file: "src/handler.ts" }, "Editing src/handler.ts"],
-    ["edit", { filePath: "src/handler.ts" }, "Editing src/handler.ts"],
-    ["edit_file", { path: "handler.ts" }, "Editing handler.ts"],
-    ["Write", { file_path: "new-file.ts" }, "Writing new-file.ts"],
-    ["write", { filePath: "src/new-file.ts" }, "Writing src/new-file.ts"],
-    ["write_file", { filepath: "src/new-file.ts" }, "Writing src/new-file.ts"],
-    ["Bash", { command: "npm test" }, "Running npm test"],
-    ["execute_command", { cmd: "npm run typecheck" }, "Running npm run typecheck"],
-    ["Grep", { pattern: "TODO" }, "Searching for TODO"],
-    ["glob", { pattern: "**/*.ts" }, "Finding **/*.ts"],
-    ["search_files", { query: "FIXME" }, "Searching for FIXME"],
-  ])("formats %s tool calls", (tool, args, expected) => {
-    expect(formatToolStatus(tool, args)).toBe(expected);
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
   });
+}
 
-  it("uses safe argument fallbacks", () => {
-    expect(formatToolStatus("Read", {})).toBe("Reading file");
-    expect(formatToolStatus("Bash", {})).toBe("Running command");
-    expect(formatToolStatus("Grep", {})).toBe("Searching for query");
-    expect(formatToolStatus("Glob", {})).toBe("Finding files");
-  });
+function memoryEnv(): Env {
+  const store = new Map<string, string>();
+  return {
+    SLACK_BOT_TOKEN: "xoxb-test",
+    SLACK_KV: {
+      get: vi.fn(async (key: string, type?: string) => {
+        const value = store.get(key);
+        if (value === undefined) return null;
+        return type === "json" ? JSON.parse(value) : value;
+      }),
+      put: vi.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+    },
+  } as unknown as Env;
+}
 
-  it("formats unknown tools safely", () => {
-    expect(formatToolStatus("Custom Tool\n<@U123>", {})).toBe("Using tool: Custom Tool @U123");
-  });
+afterEach(() => vi.restoreAllMocks());
 
-  it("truncates long display arguments", () => {
-    const path = `src/${"a".repeat(100)}.ts`;
-
-    expect(formatToolStatus("Read", { file_path: path })).toBe(`Reading ${"a".repeat(39)}...`);
-  });
-});
-
-describe("normalizeStatusText", () => {
-  it("collapses status text to one mention-safe line", () => {
-    expect(
-      normalizeStatusText("run\n <!channel> <!here> <!subteam^S123|eng> <@U123> <#C123|general>")
-    ).toBe("run channel here eng @U123 #general");
-  });
-});
-
-describe("truncateStatusPart", () => {
-  it("keeps short values and caps long values at 80 characters", () => {
-    expect(truncateStatusPart("short")).toBe("short");
-
-    const truncated = truncateStatusPart("a".repeat(100));
-    expect(truncated).toHaveLength(80);
-    expect(truncated.endsWith("...")).toBe(true);
-  });
-});
-
-describe("setAssistantThreadStatus", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("posts the expected assistant thread status request", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+describe("formatSessionTitle", () => {
+  it("uses the first non-empty line without mentions", () => {
+    expect(formatSessionTitle("<@U123> \n\n  fix the   login bug\nmore detail")).toBe(
+      "fix the login bug"
     );
+  });
 
-    const result = await setAssistantThreadStatus(
-      "xoxb-test",
-      "C123",
-      "111.222",
-      "Running npm test"
-    );
+  it("caps the title at Slack's 200 characters", () => {
+    const title = formatSessionTitle("a".repeat(250));
+    expect(title).toHaveLength(200);
+    expect(title?.endsWith("…")).toBe(true);
+  });
 
-    expect(result).toEqual({ ok: true });
-    expect(fetchMock).toHaveBeenCalledWith("https://slack.com/api/assistant.threads.setStatus", {
+  it("returns undefined when nothing is left", () => {
+    expect(formatSessionTitle("<@U123>")).toBeUndefined();
+    expect(formatSessionTitle(undefined)).toBeUndefined();
+  });
+});
+
+describe("setAgentSessionStatus", () => {
+  it("posts the session status, with a title when given", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ ok: true }));
+
+    await expect(
+      setAgentSessionStatus("xoxb-test", "C123", "111.222", "processing", { title: "Fix login" })
+    ).resolves.toEqual({ ok: true });
+
+    expect(fetchMock).toHaveBeenCalledWith("https://slack.com/api/agents.sessions.setStatus", {
       method: "POST",
-      headers: {
-        Authorization: "Bearer xoxb-test",
-        "Content-Type": "application/json",
-      },
+      headers: { Authorization: "Bearer xoxb-test", "Content-Type": "application/json" },
       body: JSON.stringify({
         channel_id: "C123",
         thread_ts: "111.222",
-        status: "Running npm test",
+        status: "processing",
+        title: "Fix login",
       }),
+      signal: expect.any(AbortSignal),
     });
   });
 
-  it("sends loading messages when provided", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
+  it("treats a body that times out as a failure in transit, and bad JSON as invalid", async () => {
+    const stalled = new Response("{}", { status: 200 });
+    vi.spyOn(stalled, "json").mockRejectedValue(new DOMException("timed out", "TimeoutError"));
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(stalled);
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "1.0", "active")).resolves.toEqual({
+      ok: false,
+      error: "network_error",
+    });
 
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Working...", {
-        loadingMessages: ["Reading\n<@U123>"],
-      })
-    ).resolves.toEqual({ ok: true });
-
-    expect(fetchMock).toHaveBeenCalledWith("https://slack.com/api/assistant.threads.setStatus", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer xoxb-test",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        channel_id: "C123",
-        thread_ts: "111.222",
-        status: "Working...",
-        loading_messages: ["Reading @U123"],
-      }),
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("not json", { status: 200 }));
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "1.0", "active")).resolves.toEqual({
+      ok: false,
+      error: "invalid_response",
     });
   });
 
-  it("truncates loading messages as complete status strings", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+  it("returns Slack's warning on success", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({ ok: true, warning: "missing_agent_session_stopped_event_subscription" })
     );
-
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Working...", {
-        loadingMessages: [`Searching for ${"a".repeat(100)}`],
-      })
-    ).resolves.toEqual({ ok: true });
-
-    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)) as {
-      loading_messages: string[];
-    };
-    expect(body.loading_messages[0]).toHaveLength(50);
-    expect(body.loading_messages[0]).toBe(`Searching for ${"a".repeat(33)}...`);
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "111.222", "active")).resolves.toEqual({
+      ok: true,
+      warning: "missing_agent_session_stopped_event_subscription",
+    });
   });
 
   it("maps Slack rate limits to a failure envelope", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response("", { status: 429, headers: { "Retry-After": "7" } })
+      new Response("", { status: 429, headers: { "retry-after": "7" } })
     );
-
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Reading auth.ts")
-    ).resolves.toEqual({ ok: false, error: "ratelimited", retryAfter: 7 });
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "111.222", "active")).resolves.toEqual({
+      ok: false,
+      error: "ratelimited",
+      retryAfter: 7,
+    });
   });
 
   it("returns Slack error envelopes without throwing", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ ok: false, error: "missing_scope" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+      jsonResponse({ ok: false, error: "invalid_status" })
     );
-
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Reading auth.ts")
-    ).resolves.toEqual({ ok: false, error: "missing_scope" });
-  });
-
-  it("returns Slack error diagnostics for invalid arguments", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          ok: false,
-          error: "invalid_arguments",
-          detail: "loading_messages[0] is invalid",
-          response_metadata: { messages: ["loading_messages[0] is invalid"] },
-        }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }
-      )
-    );
-
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Working...", {
-        loadingMessages: ["Searching for TODO"],
-      })
-    ).resolves.toEqual({
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "111.222", "active")).resolves.toEqual({
       ok: false,
-      error: "invalid_arguments",
-      detail: "loading_messages[0] is invalid",
-      responseMetadata: { messages: ["loading_messages[0] is invalid"] },
+      error: "invalid_status",
     });
   });
 
-  it("rejects Slack error envelopes without a string error", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ ok: false, error: 123 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
+  it("maps network errors and malformed responses to failure envelopes", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("offline"));
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "111.222", "active")).resolves.toEqual({
+      ok: false,
+      error: "network_error",
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("nope", { status: 500 }));
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "111.222", "active")).resolves.toEqual({
+      ok: false,
+      error: "http_500",
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse({ unexpected: true }));
+    await expect(setAgentSessionStatus("xoxb-test", "C123", "111.222", "active")).resolves.toEqual({
+      ok: false,
+      error: "invalid_response",
+    });
+  });
+});
 
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Reading auth.ts")
-    ).resolves.toEqual({ ok: false, error: "invalid_response" });
+describe("setAgentSessionStatusBestEffort", () => {
+  it("sends the formatted title with the status", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ ok: true }));
+    await setAgentSessionStatusBestEffort(memoryEnv(), "C123", "111.222", "processing", {
+      event: "start",
+      title: "<@U1> fix the login bug",
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      status: "processing",
+      title: "fix the login bug",
+    });
+  });
+
+  it("leaves a thread closed to the session alone, except to close it", async () => {
+    const env = memoryEnv();
+    await closeThreadSession(env, "C123", "111.222", "session-1");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ ok: true }));
+
+    await setAgentSessionStatusBestEffort(env, "C123", "111.222", "processing", {
+      event: "refresh",
+      sessionId: "session-1",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await setAgentSessionStatusBestEffort(env, "C123", "111.222", "closed", {
+      event: "closed",
+      sessionId: "session-1",
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([
-    [new Response("oops", { status: 500 }), { ok: false, error: "http_500" }],
-    [new Response("{", { status: 200 }), { ok: false, error: "invalid_response" }],
-  ])("maps failed HTTP or malformed responses", async (response, expected) => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
-
-    await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Reading auth.ts")
-    ).resolves.toEqual(expected);
+    ["a network failure", () => Promise.reject(new Error("offline")), 2],
+    ["a Slack server error", () => Promise.resolve(new Response("", { status: 503 })), 2],
+    [
+      "a short rate limit",
+      () => Promise.resolve(new Response("", { status: 429, headers: { "retry-after": "2" } })),
+      2,
+    ],
+    [
+      "a long rate limit",
+      () => Promise.resolve(new Response("", { status: 429, headers: { "retry-after": "60" } })),
+      1,
+    ],
+    ["a Slack error envelope", () => Promise.resolve(jsonResponse({ ok: false, error: "x" })), 1],
+  ] as const)("tries %s again only when it is transient", async (_case, respond, attempts) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(respond);
+      const write = setAgentSessionStatusBestEffort(memoryEnv(), "C123", "111.222", "active", {
+        event: "turn_end",
+      });
+      await vi.runAllTimersAsync();
+      await write;
+      expect(fetchMock).toHaveBeenCalledTimes(attempts);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("maps network errors to a failure envelope", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+  it("succeeds on the retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+      const write = setAgentSessionStatusBestEffort(memoryEnv(), "C123", "111.222", "active", {
+        event: "turn_end",
+      });
+      await vi.runAllTimersAsync();
+      await write;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
+  it("never throws", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const env = memoryEnv();
+    vi.mocked(env.SLACK_KV.get).mockRejectedValue(new Error("KV down"));
     await expect(
-      setAssistantThreadStatus("xoxb-test", "C123", "111.222", "Reading auth.ts")
-    ).resolves.toEqual({ ok: false, error: "network_error" });
+      setAgentSessionStatusBestEffort(env, "C123", "111.222", "active", {
+        event: "turn_end",
+        sessionId: "session-1",
+      })
+    ).resolves.toBeUndefined();
   });
 });

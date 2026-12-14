@@ -2,7 +2,12 @@ import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Environment } from "@open-inspect/shared/types/environments";
 import type { ControlPlaneEnv } from "../internal-auth";
-import { checkPublicationAccess, createSession, sendPrompt } from "./control-plane-client";
+import {
+  checkPublicationAccess,
+  createSession,
+  readSessionWork,
+  sendPrompt,
+} from "./control-plane-client";
 import { OUTBOUND_REQUEST_TIMEOUT_MS } from "../request-options";
 import { sha256Hex, verifyServiceSignature } from "@open-inspect/shared/service-auth";
 
@@ -483,5 +488,44 @@ describe("service credential headers", () => {
 
     expect(result).toEqual({ ok: false, reason: "transient" });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("session work", () => {
+  const page = (count: number) =>
+    okJson({ messages: Array.from({ length: count }, (_, i) => ({ id: `m${i}` })) });
+
+  it("reads pending before processing, so a prompt dispatched between the reads is still seen", async () => {
+    const statuses: string[] = [];
+    // The prompt is pending until the first read is answered, then processing.
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const status = new URL(String(input instanceof Request ? input.url : input)).searchParams.get(
+        "status"
+      )!;
+      statuses.push(status);
+      return page(status === "processing" ? 1 : 0);
+    });
+    await expect(readSessionWork(makeEnv(fetch), "s1", "C123")).resolves.toBe("busy");
+    expect(statuses).toEqual(["pending", "processing"]);
+    const [input] = fetch.mock.calls[0] as [RequestInfo | URL];
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    expect(url.searchParams.get("source")).toBe("slack");
+    expect(url.searchParams.get("purpose")).toBe("slack-post");
+    expect(url.searchParams.get("channel")).toBe("slack:C123");
+  });
+
+  it("stops after the pending read when a prompt is queued", async () => {
+    const fetch = vi.fn(async () => page(1));
+    await expect(readSessionWork(makeEnv(fetch), "s1", "C123")).resolves.toBe("busy");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("is idle when neither read finds a prompt, and unknown when a read fails", async () => {
+    await expect(readSessionWork(makeEnv(vi.fn(async () => page(0))), "s1", "C123")).resolves.toBe(
+      "idle"
+    );
+    await expect(
+      readSessionWork(makeEnv(vi.fn(async () => new Response("no", { status: 503 }))), "s1", "C123")
+    ).resolves.toBe("unknown");
   });
 });

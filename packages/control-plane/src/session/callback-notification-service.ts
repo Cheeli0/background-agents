@@ -708,8 +708,6 @@ export class CallbackNotificationService {
         duration_ms: Date.now() - now,
       };
       if (response.ok) {
-        // `max` because a tool-call callback may have asserted the indicator
-        // while this refresh was in flight; that is the newer truth.
         this._lastSlackActivityAt = Math.max(this._lastSlackActivityAt, now);
         this.log.info("callback.activity_refresh", fields);
       } else {
@@ -808,6 +806,8 @@ export class CallbackNotificationService {
 
     const callbackData = {
       sessionId,
+      // Slack keys its per-turn progress message by the turn; Linear's payload schema is strict.
+      ...(source === "linear" ? {} : { messageId }),
       tool,
       args: source === "linear" ? event.args : (event.args ?? EMPTY_TOOL_ARGS),
       callId,
@@ -873,11 +873,9 @@ export class CallbackNotificationService {
         // event for this callId (Anthropic's running and completed may be
         // seconds apart for long-running tools — the second event should retry).
         if (callId) this.markCallIdNotified(callId);
-        // The bot sets the Slack indicator from this callback, so it renews the
-        // same window `refreshSlackActivity` guards. A turn that keeps calling
-        // tools therefore never pays for a separate refresh.
-        if (source === "slack")
-          this._lastSlackActivityAt = Math.max(this._lastSlackActivityAt, now);
+        // This callback only updates the turn's plan message. The session status
+        // is renewed by `refreshSlackActivity` alone, so a turn that keeps
+        // calling tools still refreshes it before Slack's one-hour timeout.
         this.log.info("callback.tool_call", {
           message_id: messageId,
           session_id: sessionId,

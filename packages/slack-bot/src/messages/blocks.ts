@@ -1,7 +1,7 @@
 import { getHarnessLabel, type HarnessId } from "@open-inspect/shared/harnesses";
 import { getModelDisplayName } from "@open-inspect/shared/models";
 import { escapeMrkdwnText } from "@open-inspect/shared/slack";
-import { setAssistantThreadStatusBestEffort } from "../activity-status";
+import { setAgentSessionStatusBestEffort } from "../activity-status";
 import type { ModelSelection } from "../inline-flags";
 import type { BackgroundTaskScheduler, Env } from "../types";
 
@@ -10,19 +10,71 @@ const WORKING_MESSAGE_TEXT = "Starting work...";
 const SOLO_THREAD_HINT =
   "You can reply without mentioning me while you are the only person in this thread.";
 
-export function scheduleStartingStatus(
+/**
+ * The `processing` status one request shows while it starts a turn. A request
+ * can end before any turn runs (a refusal, a clarification, a failed launch),
+ * and nothing else would then clear the status, so the request clears it.
+ */
+export interface StartingStatus {
+  /** Show `processing`. Slack titles the session with the first line of `title` when this creates it. */
+  show(threadTs: string, title?: string): void;
+  /**
+   * The request ended without starting a turn: take back the status it showed,
+   * if any. `next` is asked first, for a request on an existing session: it
+   * returns `keep` while the session's own turn is running or queued, or
+   * `closed` when the thread was closed to it.
+   */
+  clear(next?: () => Promise<"active" | "closed" | "keep">): void;
+  /**
+   * Settles once every status write so far has landed. A request awaits it
+   * before sending its prompt, so a slow `processing` write can't land after
+   * the turn it announced has already ended and set `active`.
+   */
+  written(): Promise<void>;
+}
+
+export function createStartingStatus(
   scheduleBackground: BackgroundTaskScheduler,
   env: Env,
   channel: string,
-  threadTs: string,
   traceId?: string
-): void {
-  scheduleBackground(
-    setAssistantThreadStatusBestEffort(env, channel, threadTs, "Starting...", {
-      event: "start",
-      traceId,
-    })
-  );
+): StartingStatus {
+  // Each write waits for the one before it, so a clear never lands before the show it undoes.
+  let last: Promise<void> | undefined;
+  let shownThreadTs: string | undefined;
+  const write = (threadTs: string, run: () => Promise<void>) => {
+    const next = (last ?? Promise.resolve()).then(run);
+    last = next;
+    scheduleBackground(next);
+    return threadTs;
+  };
+  return {
+    show(threadTs, title) {
+      shownThreadTs = write(threadTs, () =>
+        setAgentSessionStatusBestEffort(env, channel, threadTs, "processing", {
+          event: "start",
+          traceId,
+          title,
+        })
+      );
+    },
+    clear(next) {
+      const threadTs = shownThreadTs;
+      if (!threadTs) return;
+      shownThreadTs = undefined;
+      write(threadTs, async () => {
+        const status = next ? await next() : "active";
+        if (status === "keep") return;
+        await setAgentSessionStatusBestEffort(env, channel, threadTs, status, {
+          event: "no_turn",
+          traceId,
+        });
+      });
+    },
+    written() {
+      return (last ?? Promise.resolve()).catch(() => undefined);
+    },
+  };
 }
 
 /**

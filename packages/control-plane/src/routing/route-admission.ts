@@ -298,9 +298,18 @@ function authorizationUserId(ctx: RequestContext): string | null {
 function actorlessGrantMatches(
   grant: ActorlessServiceGrant,
   service: string,
-  params: RouteParams
+  params: RouteParams,
+  query: URLSearchParams
 ): boolean {
   if (grant.service !== service) return false;
+  if (
+    grant.slackPostOnly &&
+    (query.get("purpose") !== "slack-post" ||
+      query.getAll("channel").length !== 1 ||
+      parseChannelScope(query.get("channel") ?? "")?.provider !== "slack")
+  ) {
+    return false;
+  }
   return Object.entries(grant.pathParams ?? {}).every(
     ([name, expected]) => params[name] === expected
   );
@@ -309,6 +318,7 @@ function actorlessGrantMatches(
 function enforceServiceRouteAuthorization(
   policy: RouteAdmissionPolicy,
   params: RouteParams,
+  query: URLSearchParams,
   ctx: RequestContext,
   evidence: AuthorizationEvidence
 ): AuthorizationFailure | null {
@@ -356,7 +366,7 @@ function enforceServiceRouteAuthorization(
     return null;
   }
   const granted = authorization.service.actorlessGrants?.some((grant) =>
-    actorlessGrantMatches(grant, principal.service, params)
+    actorlessGrantMatches(grant, principal.service, params, query)
   );
   if (granted) {
     evidence.requirements.push({ kind: "actorless-service-grant", service: principal.service });
@@ -577,7 +587,13 @@ async function enforceRouteAuthorization(
     return allowed(policy, "sandbox", evidence);
   }
 
-  const serviceFailure = enforceServiceRouteAuthorization(policy, params, ctx, evidence);
+  const serviceFailure = enforceServiceRouteAuthorization(
+    policy,
+    params,
+    new URL(request.url).searchParams,
+    ctx,
+    evidence
+  );
   if (serviceFailure) return resultForFailure(serviceFailure);
 
   const ceilingFailure = enforceStaticServicePermissionCeiling(policy, ctx, evidence);

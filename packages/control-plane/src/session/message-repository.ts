@@ -153,6 +153,7 @@ export interface ListMessagesOptions {
   cursor?: MessageListCursor | null;
   limit: number;
   status?: string | null;
+  source?: string | null;
 }
 
 /** Persistence for messages scoped to one session. */
@@ -575,6 +576,11 @@ export class MessageRepository {
     if (options.status) {
       query += ` AND status = ?`;
       params.push(options.status);
+    }
+
+    if (options.source) {
+      query += ` AND source = ?`;
+      params.push(options.source);
     }
 
     if (options.cursor) {

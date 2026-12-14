@@ -26,14 +26,13 @@ import {
   formatHarnessLaunchRefusal,
   formatSessionDefaultsNotice,
   formatUnconnectedModelLaunchRefusal,
-  scheduleStartingStatus,
   type LaunchModelSource,
 } from "../messages/blocks";
 import { formatChannelContext, formatThreadContext } from "../messages/context";
 import { branchPreferenceRepo, targetLabel, type SlackSessionTarget } from "../targets";
 import { createLogger } from "../logger";
 import { armSoloThread } from "../solo-threads";
-import type { BackgroundTaskScheduler, Env } from "../types";
+import type { Env } from "../types";
 import type { SlackActorIdentity } from "../user-identity";
 import {
   getAuthoritativeUserPreferences,
@@ -394,7 +393,6 @@ export async function announceLaunchedSession(
     ownerUserId: string;
     session: StartSessionResult;
   },
-  scheduleBackground: BackgroundTaskScheduler,
   traceId?: string
 ): Promise<void> {
   const { channel, threadTs, ackTs, ownerUserId, session } = launch;
@@ -405,8 +403,9 @@ export async function announceLaunchedSession(
     sessionDefaultsNotice: formatSessionDefaultsNotice(session),
     soloThreadHint,
   });
+  // No status write here: posting does not clear an agent session's status, and
+  // a fast turn may already have ended, so `processing` again would outlive it.
   await updateMessage(env.SLACK_BOT_TOKEN, channel, ackTs, launched.text, {
     blocks: launched.blocks,
   });
-  scheduleStartingStatus(scheduleBackground, env, channel, threadTs, traceId);
 }

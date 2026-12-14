@@ -1,14 +1,14 @@
 import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { consumeSlackCompletions } from "./consumer";
-import { processSlackCompletion } from "./delivery";
+import { endSlackTurn, processSlackCompletion } from "./delivery";
 import type { SlackCompletionJob } from "./job";
 import type { Env } from "../types";
 import type * as DeliveryModule from "./delivery";
 
 vi.mock("./delivery", async (importOriginal) => {
   const actual = await importOriginal<typeof DeliveryModule>();
-  return { ...actual, processSlackCompletion: vi.fn() };
+  return { ...actual, processSlackCompletion: vi.fn(), endSlackTurn: vi.fn() };
 });
 
 function makeEnv(): Env {
@@ -51,6 +51,7 @@ describe("consumeSlackCompletions", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.mocked(processSlackCompletion).mockReset();
+    vi.mocked(endSlackTurn).mockReset();
   });
 
   it("processes and acknowledges a valid completion", async () => {
@@ -62,6 +63,7 @@ describe("consumeSlackCompletions", () => {
     expect(processSlackCompletion).toHaveBeenCalledWith(job(), expect.any(Object));
     expect(input.message.ack).toHaveBeenCalledOnce();
     expect(input.message.retry).not.toHaveBeenCalled();
+    expect(endSlackTurn).toHaveBeenCalledWith(job(), expect.any(Object));
   });
 
   it("retries only an explicit safe pre-publication unavailable result", async () => {
@@ -73,6 +75,9 @@ describe("consumeSlackCompletions", () => {
     expect(input.message.retry).toHaveBeenCalledOnce();
     expect(input.message.retry).toHaveBeenCalledWith();
     expect(input.message.ack).not.toHaveBeenCalled();
+    // The agent's turn is over; only its reply waits for the retry, which may
+    // never come back to this consumer.
+    expect(endSlackTurn).toHaveBeenCalledWith(job(), expect.any(Object));
   });
 
   it("acknowledges invalid jobs without processing them", async () => {
@@ -92,5 +97,6 @@ describe("consumeSlackCompletions", () => {
 
     expect(input.message.ack).toHaveBeenCalledOnce();
     expect(input.message.retry).not.toHaveBeenCalled();
+    expect(endSlackTurn).toHaveBeenCalledOnce();
   });
 });

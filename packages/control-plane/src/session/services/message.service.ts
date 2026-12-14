@@ -34,6 +34,7 @@ export interface ListMessagesRequest {
   cursor: MessageListCursor | null;
   limit: number;
   status: string | null;
+  source?: string | null;
 }
 
 interface MessageServiceDeps {
@@ -172,6 +173,7 @@ export class MessageService {
       cursor: request.cursor,
       limit: request.limit,
       status: request.status,
+      source: request.source,
     });
     const hasMore = messages.length > request.limit;
     if (hasMore) messages.pop();

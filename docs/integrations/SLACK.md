@@ -371,6 +371,21 @@ Session** button once the web session exists.
 
 The web session is the best place to watch live output, inspect files, or take over.
 
+### While the agent works
+
+Each thread is a Slack agent session. It appears in the user's sessions list, titled with the first
+line of the request. While a turn runs, Slack shows its working indicator with a stop button.
+Clicking stop stops the session as the person who clicked, so they need permission to stop it;
+anyone who doesn't gets a private notice and the session keeps running.
+
+Once the agent starts using tools, a progress message in the thread lists what it is doing as a
+checklist ("Exploring the code", "Editing files", "Running commands"), updated about every three
+seconds. When the turn ends, the checklist shows whether it finished, failed, or was stopped. A turn
+that answers without using tools posts no progress message.
+
+The stop button needs the `agent_session_stopped` bot event. Existing installs must add it under
+**Event Subscriptions** and save, or Slack shows the working indicator without a stop button.
+
 When the agent finishes, Slack receives a completion reply with:
 
 - The agent's final response, rendered as Markdown (headings, lists, links, tables) and shortened if

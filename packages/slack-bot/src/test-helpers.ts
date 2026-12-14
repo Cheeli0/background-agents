@@ -133,6 +133,8 @@ export function makeSessionEnv(
     modelPreferencesStatus?: number;
     slackDefaults?: Record<string, unknown>;
     enabledModels?: string[];
+    /** Message statuses the session has rows in; none means it is idle. */
+    busyStatuses?: Array<"pending" | "processing">;
   } = {}
 ): ReturnType<typeof makeEnv> {
   const env = makeEnv();
@@ -151,6 +153,11 @@ export function makeSessionEnv(
         responses.teamId ? { teamId: responses.teamId, kind: "primary" } : { teamId: null }
       );
     if (url.includes("/environments")) return Response.json({ environments: [], total: 0 });
+    if (new URL(url).pathname.endsWith("/messages")) {
+      const status = new URL(url).searchParams.get("status");
+      const busy = responses.busyStatuses?.some((busyStatus) => busyStatus === status);
+      return Response.json({ messages: busy ? [{}] : [], hasMore: false });
+    }
     if (new URL(url).pathname.endsWith("/artifacts")) {
       return Response.json({ artifacts: [] }, { status: responses.publicationStatus ?? 200 });
     }
@@ -234,7 +241,7 @@ export function mockSlackFetch(
 ) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
-    if (url.includes("assistant.threads.setStatus")) {
+    if (url.includes("agents.sessions.setStatus")) {
       order.push("status");
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
@@ -327,28 +334,21 @@ export function mockSlackFetch(
   });
 }
 
-/** The bodies of every `assistant.threads.setStatus` call. */
+/** The bodies of every `agents.sessions.setStatus` call. */
 export function statusFetchBodies(fetchMock: { mock: { calls: readonly (readonly unknown[])[] } }) {
   return fetchMock.mock.calls
     .filter(([input]) => {
       const url = typeof input === "string" ? input : String(input);
-      return url.includes("assistant.threads.setStatus");
+      return url.includes("agents.sessions.setStatus");
     })
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>);
 }
 
-/** The bodies of the "Starting..." status calls. */
+/** The bodies of the status calls that mark a turn as started. */
 export function startingStatusBodies(fetchMock: {
   mock: { calls: readonly (readonly unknown[])[] };
 }) {
-  return statusFetchBodies(fetchMock).filter((body) => {
-    const loadingMessages = body.loading_messages;
-    return (
-      body.status === "Starting..." &&
-      Array.isArray(loadingMessages) &&
-      loadingMessages[0] === "Starting..."
-    );
-  });
+  return statusFetchBodies(fetchMock).filter((body) => body.status === "processing");
 }
 
 /** The JSON bodies of every call to the given Slack Web API method. */

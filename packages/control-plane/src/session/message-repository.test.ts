@@ -755,6 +755,12 @@ describe("MessageRepository", () => {
     expect(mock.calls[0].params).toEqual(["pending", 5000, 5000, "msg-5", 11]);
   });
 
+  it("filters the message list by source", () => {
+    repository.listMessages({ limit: 1, status: "pending", source: "slack" });
+    expect(mock.calls[0].query).toContain("status = ? AND source = ?");
+    expect(mock.calls[0].params).toEqual(["pending", "slack", 2]);
+  });
+
   it("retains timestamp-only filtering for legacy message cursors", () => {
     repository.listMessages({ limit: 10, cursor: { createdAt: 5000 } });
     expect(mock.calls[0].query).toContain("created_at < ?");

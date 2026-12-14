@@ -1081,6 +1081,7 @@ writable Messages tab lets users start direct-message sessions.
    your deployment name from terraform.tfvars)
 4. Wait for the green **"Verified"** checkmark
 5. Under **Subscribe to bot events**, add:
+   - `agent_session_stopped` (shows Slack's stop button while a session works)
    - `app_home_opened` (required for App Home settings)
    - `app_mention`
    - `message.channels` (optional - if you want the bot to see all channel messages)

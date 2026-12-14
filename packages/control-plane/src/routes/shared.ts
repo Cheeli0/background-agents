@@ -52,6 +52,11 @@ const DEFAULT_AUDIT_ALLOWED = false;
 export interface ActorlessServiceGrant {
   service: BotServiceName;
   pathParams?: Readonly<Record<string, string>>;
+  /**
+   * Admit only a Slack publication read: one `channel` and `purpose=slack-post`,
+   * so the channel binding and publication gate always apply.
+   */
+  slackPostOnly?: boolean;
 }
 
 type ServiceAuthorization =
