@@ -189,8 +189,8 @@ async def test_managed_subscriptions_get_placeholder_credentials_once(tmp_path, 
                 "type": "oauth",
                 "methodID": "chatgpt-browser",
                 "refresh": opencode_server.MANAGED_REFRESH_PLACEHOLDER,
-                "access": "",
-                "expires": 0,
+                "access": opencode_server.MANAGED_ACCESS_PLACEHOLDER,
+                "expires": opencode_server.MANAGED_PLACEHOLDER_EXPIRES_MS,
             },
         }
     ]
@@ -210,7 +210,9 @@ async def test_no_credentials_are_seeded_without_a_managed_subscription(tmp_path
     server.record_boot_warning.assert_not_called()
 
 
-def _placeholder(provider: str, credential_id: str) -> dict:
+def _placeholder(provider: str, credential_id: str, access: str | None = None) -> dict:
+    if access is None:
+        access = opencode_server.MANAGED_ACCESS_PLACEHOLDER
     return {
         "id": credential_id,
         "integrationID": provider,
@@ -220,10 +222,39 @@ def _placeholder(provider: str, credential_id: str) -> dict:
             "type": "oauth",
             "methodID": "chatgpt-browser",
             "refresh": opencode_server.MANAGED_REFRESH_PLACEHOLDER,
-            "access": "",
-            "expires": 0,
+            "access": access,
+            "expires": opencode_server.MANAGED_PLACEHOLDER_EXPIRES_MS,
         },
     }
+
+
+async def test_a_restored_never_refreshing_placeholder_is_replaced(tmp_path, monkeypatch):
+    """Snapshots from before the fix hold an empty access token that OpenCode never refreshes."""
+    for marker, _provider, _method in opencode_server.MANAGED_OAUTH_PROVIDERS:
+        monkeypatch.delenv(marker, raising=False)
+    monkeypatch.setenv("OPENAI_OAUTH_MANAGED", "1")
+    deleted = []
+    created = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"data": [_placeholder("openai", "cred_openai", access="")]}
+            )
+        if request.method == "DELETE":
+            deleted.append(request.url.path)
+            return httpx.Response(204)
+        created.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {}})
+
+    server = make_server(tmp_path)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await server._seed_managed_credentials(client)
+    assert deleted == ["/api/credential/cred_openai"]
+    assert [body["integrationID"] for body in created] == ["openai"]
+    assert created[0]["value"]["expires"] == opencode_server.MANAGED_PLACEHOLDER_EXPIRES_MS
+    assert created[0]["value"]["access"] == opencode_server.MANAGED_ACCESS_PLACEHOLDER
+    server.record_boot_warning.assert_not_called()
 
 
 async def test_a_restored_placeholder_for_an_unmanaged_subscription_is_removed(

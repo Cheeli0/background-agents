@@ -53,6 +53,13 @@ MANAGED_OAUTH_PROVIDERS: Final = (
     ("XAI_OAUTH_MANAGED", "xai", "device"),
 )
 MANAGED_REFRESH_PLACEHOLDER: Final = "managed-by-control-plane"
+# OpenCode 2 refreshes an OAuth credential only when it is expiring, and reads an
+# expiry of 0 as a token that never expires. A placeholder with expires 0 is never
+# refreshed, so its access token is sent as-is and an empty one falls back to the
+# provider's API key. An already-expired placeholder is refreshed through
+# provider-auth.js before first use.
+MANAGED_ACCESS_PLACEHOLDER: Final = "managed-by-control-plane"
+MANAGED_PLACEHOLDER_EXPIRES_MS: Final = 1
 HEALTH_POLL_INTERVAL_SECONDS: Final = 0.25
 NOOP_PROVIDER_ID: Final = "noop"
 NOOP_API_KEY_ENV_VAR: Final = "NOOP_API_KEY"
@@ -90,6 +97,11 @@ def resolve_opencode_global_config_dir() -> Path:
 def _is_managed_placeholder(entry: Mapping[str, Any]) -> bool:
     value = entry.get("value")
     return isinstance(value, dict) and value.get("refresh") == MANAGED_REFRESH_PLACEHOLDER
+
+
+def _has_access_token(entry: Mapping[str, Any]) -> bool:
+    value = entry.get("value")
+    return isinstance(value, dict) and bool(value.get("access"))
 
 
 class OpenCodeServer:
@@ -234,7 +246,9 @@ class OpenCodeServer:
         OpenCode treats it like a signed-in subscription and refreshes it
         before use; ``provider-auth.js`` replaces that refresh with the control
         plane's token broker. A restored snapshot already has the credential in
-        OpenCode's database, so existing placeholders are kept.
+        OpenCode's database, so existing placeholders are kept, except one
+        without an access token: that is the earlier seed, which OpenCode never
+        refreshes, so it is replaced.
 
         Placeholders for subscriptions the control plane no longer manages are
         removed: one carried by a restored snapshot would otherwise shadow the
@@ -265,7 +279,7 @@ class OpenCodeServer:
         for entry in entries:
             integration = entry.get("integrationID")
             placeholder = _is_managed_placeholder(entry)
-            if integration in managed and placeholder:
+            if integration in managed and placeholder and _has_access_token(entry):
                 existing.add(integration)
                 continue
             if integration not in managed and not placeholder:
@@ -287,8 +301,8 @@ class OpenCodeServer:
                                 "type": "oauth",
                                 "methodID": method,
                                 "refresh": MANAGED_REFRESH_PLACEHOLDER,
-                                "access": "",
-                                "expires": 0,
+                                "access": MANAGED_ACCESS_PLACEHOLDER,
+                                "expires": MANAGED_PLACEHOLDER_EXPIRES_MS,
                             },
                         },
                     )
