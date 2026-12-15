@@ -17,15 +17,15 @@
     "lint:fix": "oxlint -c ../../oxlint.config.ts src/ --fix"
   },
   "dependencies": {
-    "@aws-sdk/client-ec2": "^3.1176.0",
-    "@aws-sdk/client-s3": "^3.1176.0",
+    "@aws-sdk/client-ec2": "^3.1186.0",
+    "@aws-sdk/client-s3": "^3.1186.0",
     "@cloudflare/workers-types": "^5.20261124.1",
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/server": "^2.4.0",
     "@open-inspect/shared": "file:../shared",
-    "better-auth": "1.7.27",
+    "better-auth": "1.7.30",
     "hono": "^4.13.21",
-    "tldts": "^7.5.5",
+    "tldts": "^7.6.6",
     "ws": "^8.23.1",
     "yaml": "^2.9.0",
     "zod": "^4.6.7"

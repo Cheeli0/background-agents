@@ -284,12 +284,12 @@
   "devDependencies": {
     "@octokit/webhooks": "^14.3.0",
     "@vitest/coverage-v8": "^5.1.0",
-    "oxc-parser": "^0.160.0",
+    "oxc-parser": "^0.162.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   },
   "dependencies": {
-    "cron-parser": "^5.10.6",
+    "cron-parser": "^5.10.7",
     "zod": "^4.6.7"
   }
 }
