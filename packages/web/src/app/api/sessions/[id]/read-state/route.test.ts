@@ -16,7 +16,10 @@ describe("session read-state BFF", () => {
   it("rejects actions outside the shared request contract", async () => {
     const request = new NextRequest("http://localhost/api/sessions/session-1/read-state", {
       method: "PATCH",
-      headers: { Cookie: "openinspect.session_token=test-session" },
+      headers: {
+        Cookie: "openinspect.session_token=test-session",
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({ action: "mark_latest_message_read", userId: "user-2" }),
     });
 
@@ -66,7 +69,10 @@ describe("session read-state BFF", () => {
     );
     const request = new NextRequest("http://localhost/api/sessions/session-1/read-state", {
       method: "PATCH",
-      headers: { Cookie: "openinspect.session_token=test-session" },
+      headers: {
+        Cookie: "openinspect.session_token=test-session",
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({ action: "mark_latest_message_read" }),
     });
 

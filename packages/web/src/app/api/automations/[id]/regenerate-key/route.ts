@@ -1,6 +1,7 @@
 import { readBodyCapped } from "@open-inspect/shared/http-body";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceJsonBodyContentType, isJsonContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 
@@ -10,6 +11,8 @@ const MAX_REGENERATE_KEY_BODY_BYTES = 16 * 1024;
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const rejection = rejectMissingBrowserSessionCookie(request);
   if (rejection) return rejection;
+  const mediaTypeRejection = enforceJsonBodyContentType(request, { allowEmptyBody: true });
+  if (mediaTypeRejection) return mediaTypeRejection;
 
   const { id } = await params;
 
@@ -21,6 +24,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const bytes = await readBodyCapped(request.body, MAX_REGENERATE_KEY_BODY_BYTES);
     if (bytes === null) {
       return NextResponse.json({ error: "Request body too large" }, { status: 413 });
+    }
+    if (bytes.byteLength > 0 && !isJsonContentType(request.headers.get("content-type"))) {
+      return NextResponse.json(
+        { error: "Content-Type must be application/json" },
+        { status: 415, headers: { "Cache-Control": "private, no-store" } }
+      );
     }
     const body = new TextDecoder().decode(bytes);
     const response = await controlPlaneUserFetch(

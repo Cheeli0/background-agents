@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import {
@@ -12,6 +13,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     "Cache-Control": "private, no-store",
   });
   if (rejection) return rejection;
+  const mediaTypeRejection = enforceJsonBodyContentType(request);
+  if (mediaTypeRejection) return mediaTypeRejection;
 
   let body: SessionReadAction | null;
   try {

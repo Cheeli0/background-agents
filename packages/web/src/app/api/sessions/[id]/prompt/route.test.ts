@@ -14,6 +14,29 @@ describe("session prompt API route", () => {
     vi.resetAllMocks();
   });
 
+  it.each(["text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded"])(
+    "rejects non-JSON Content-Type %s before parsing the body",
+    async (contentType) => {
+      const request = new NextRequest("http://localhost/api/sessions/session-1/prompt", {
+        method: "POST",
+        headers: {
+          Cookie: "openinspect.session_token=test-session",
+          "Content-Type": contentType,
+        },
+        body: JSON.stringify({ content: "Hello" }),
+      });
+
+      const response = await POST(request as never, {
+        params: Promise.resolve({ id: "session-1" }),
+      });
+
+      expect(response.status).toBe(415);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(request.bodyUsed).toBe(false);
+      expect(controlPlaneUserFetch).not.toHaveBeenCalled();
+    }
+  );
+
   it("rejects blank prompts without attachments before proxying", async () => {
     const response = await POST(
       new NextRequest("http://localhost/api/sessions/session-1/prompt", {
@@ -36,7 +59,10 @@ describe("session prompt API route", () => {
     const response = await POST(
       new NextRequest("http://localhost/api/sessions/session-1/prompt", {
         method: "POST",
-        headers: { Cookie: "openinspect.session_token=test-session" },
+        headers: {
+          Cookie: "openinspect.session_token=test-session",
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({ content: "x".repeat(MAX_WEB_PROMPT_CHARS + 1) }),
       }) as never,
       { params: Promise.resolve({ id: "session-1" }) }

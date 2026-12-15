@@ -26,6 +26,7 @@ describe("commit signing BFF", () => {
         PUT(
           new Request("https://test.local/api/commit-signing", {
             method: "PUT",
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ privateKey: "secret" }),
           }) as NextRequest
         ),
@@ -68,6 +69,7 @@ describe("commit signing BFF", () => {
     const response = await PUT(
       new Request("https://test.local/api/commit-signing", {
         method: "PUT",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       }) as NextRequest
     );

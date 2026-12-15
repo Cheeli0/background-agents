@@ -61,6 +61,7 @@ describe("personal access token policy relay", () => {
         method: "PUT",
         headers: {
           Cookie: SESSION_COOKIE,
+          "Content-Type": "application/json",
           "Sec-Fetch-Site": "same-origin",
           "If-Match": '"pat-policy-3"',
         },

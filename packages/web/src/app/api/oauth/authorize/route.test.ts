@@ -9,10 +9,13 @@ afterEach(() => vi.resetAllMocks());
 
 const APPROVAL = JSON.stringify({ request: {}, permissions: ["sessions.read"], expiresInDays: 30 });
 
-function approval(fetchSite: string | null) {
+function approval(fetchSite: string | null, contentType: string | null = "application/json") {
   return new Request("https://app.example/api/oauth/authorize", {
     method: "POST",
-    headers: fetchSite === null ? {} : { "sec-fetch-site": fetchSite },
+    headers: {
+      ...(fetchSite === null ? {} : { "sec-fetch-site": fetchSite }),
+      ...(contentType === null ? {} : { "content-type": contentType }),
+    },
     body: APPROVAL,
   });
 }
@@ -38,6 +41,13 @@ it.each([["cross-site"], ["same-site"], ["none"], [null]])(
   }
 );
 
+it("refuses a same-origin approval with non-JSON Content-Type", async () => {
+  const response = await POST(approval("same-origin", "text/plain"));
+  expect(response.status).toBe(415);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("relays a refusal so the consent page can show it", async () => {
   fetcher.mockResolvedValue(
     Response.json(
@@ -60,7 +70,7 @@ it("answers a body that breaks off with its own error, forwarding nothing", asyn
   const response = await POST(
     new Request("https://app.example/api/oauth/authorize", {
       method: "POST",
-      headers: { "sec-fetch-site": "same-origin" },
+      headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" },
       body,
       duplex: "half",
     } as RequestInit)

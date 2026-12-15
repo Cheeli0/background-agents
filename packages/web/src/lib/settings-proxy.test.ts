@@ -15,7 +15,11 @@ import {
 
 vi.mock("./control-plane", () => ({ controlPlaneUserFetch: vi.fn() }));
 
-function streamingMutationRequest(size: number, cookie?: string): NextRequest {
+function streamingMutationRequest(
+  size: number,
+  cookie?: string,
+  contentType = "application/json"
+): NextRequest {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new Uint8Array(size));
@@ -24,7 +28,10 @@ function streamingMutationRequest(size: number, cookie?: string): NextRequest {
   });
   return new NextRequest("http://localhost/api/settings", {
     method: "POST",
-    headers: cookie ? { Cookie: cookie } : undefined,
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(contentType ? { "Content-Type": contentType } : {}),
+    },
     body,
     duplex: "half",
   } as never);
@@ -83,6 +90,7 @@ describe("settingsProxy", () => {
       method: "PUT",
       headers: {
         Cookie: "__Secure-openinspect.session_token=session.signature",
+        "Content-Type": "application/json",
         "If-Match": 'W/"revision-2"',
       },
       body: JSON.stringify({ enabled: true }),
@@ -109,7 +117,10 @@ describe("settingsProxy", () => {
     );
     const request = new NextRequest("http://localhost/api/settings", {
       method: "POST",
-      headers: { Cookie: "__Secure-openinspect.session_token=session.signature" },
+      headers: {
+        Cookie: "__Secure-openinspect.session_token=session.signature",
+        "Content-Type": "application/json",
+      },
       body: "{malformed",
     });
 
@@ -143,6 +154,53 @@ describe("settingsProxy", () => {
     expect(response.status).toBe(413);
     await expect(response.json()).resolves.toEqual({ error: "Request body is too large" });
     expect(controlPlaneUserFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-JSON Content-Type mutations with 415 before reading the body", async () => {
+    const request = new NextRequest("http://localhost/api/settings", {
+      method: "POST",
+      headers: {
+        Cookie: "__Secure-openinspect.session_token=session.signature",
+        "Content-Type": "text/plain;charset=UTF-8",
+      },
+      body: JSON.stringify({ enabled: true }),
+    });
+
+    const response = await POST(request, context);
+
+    expect(response.status).toBe(415);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(request.bodyUsed).toBe(false);
+    expect(controlPlaneUserFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects streamed non-empty mutation bodies missing Content-Type with 415", async () => {
+    const response = await POST(
+      streamingMutationRequest(16, "__Secure-openinspect.session_token=session.signature", ""),
+      context
+    );
+
+    expect(response.status).toBe(415);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(controlPlaneUserFetch).not.toHaveBeenCalled();
+  });
+
+  it("allows empty-body POST without Content-Type", async () => {
+    vi.mocked(controlPlaneUserFetch).mockResolvedValue(Response.json({ ok: true }));
+    const response = await POST(
+      new NextRequest("http://localhost/api/settings", {
+        method: "POST",
+        headers: { Cookie: "__Secure-openinspect.session_token=session.signature" },
+      }),
+      context
+    );
+
+    expect(response.status).toBe(200);
+    expect(controlPlaneUserFetch).toHaveBeenCalledWith(
+      "/settings",
+      { method: "POST", body: "" },
+      { timeoutMs: undefined }
+    );
   });
 
   it("allows mutation bodies exactly at the configured cap", async () => {
@@ -215,7 +273,10 @@ describe("settingsProxy", () => {
       await handler(
         new NextRequest("http://localhost/api/teams/id/channel-bindings", {
           method,
-          headers: { Cookie: "__Secure-openinspect.session_token=session.signature" },
+          headers: {
+            Cookie: "__Secure-openinspect.session_token=session.signature",
+            ...(method === "PUT" ? { "Content-Type": "application/json" } : {}),
+          },
           ...(method === "PUT" ? { body } : {}),
         }),
         { params: Promise.resolve({ id: "team/id", channelId: "C/1" }) }
@@ -239,6 +300,7 @@ describe("settingsProxy", () => {
           method,
           headers: {
             Cookie: "__Secure-openinspect.session_token=session.signature",
+            ...(method === "PUT" ? { "Content-Type": "application/json" } : {}),
             Authorization: "Bearer untrusted-browser-token",
             "If-Match": 'W/"revision-2"',
           },

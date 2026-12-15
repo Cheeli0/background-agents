@@ -62,7 +62,12 @@ describe("admission policy proxy", () => {
     const response = await PUT(
       new NextRequest("https://app.example/api/settings/admission-policy", {
         method: "PUT",
-        headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "If-Match": '"policy-3"' },
+        headers: {
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "Sec-Fetch-Site": "same-origin",
+          "If-Match": '"policy-3"',
+        },
         body,
       }),
       context
@@ -86,7 +91,11 @@ describe("admission policy proxy", () => {
     const response = await PUT(
       new NextRequest("https://app.example/api/settings/admission-policy", {
         method: "PUT",
-        headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" },
+        headers: {
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "Sec-Fetch-Site": "same-origin",
+        },
         body: "{}",
       }),
       context
@@ -113,6 +122,7 @@ describe("admission policy proxy", () => {
         method: "PUT",
         headers: {
           Cookie: cookie,
+          "Content-Type": "application/json",
           "Sec-Fetch-Site": "same-origin",
           ...(withLength ? { "Content-Length": String(ADMISSION_POLICY_MAX_BODY_BYTES + 1) } : {}),
         },
@@ -135,7 +145,11 @@ describe("admission policy proxy", () => {
     const response = await PUT(
       new NextRequest("https://app.example/api/settings/admission-policy", {
         method: "PUT",
-        headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" },
+        headers: {
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "Sec-Fetch-Site": "same-origin",
+        },
         body: " ".repeat(ADMISSION_POLICY_MAX_BODY_BYTES),
       }),
       context

@@ -60,6 +60,7 @@ describe("session scope BFF service identity", () => {
         body: route.body,
         headers: {
           Cookie: sessionCookie,
+          ...(route.body === undefined ? {} : { "Content-Type": "application/json" }),
           Authorization: "Bearer caller-controlled",
           "X-OpenInspect-Service": "modal",
           "X-OpenInspect-Service-Signature": "caller-controlled",

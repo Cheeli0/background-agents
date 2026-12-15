@@ -52,7 +52,10 @@ describe("integration settings proxy", () => {
     const response = await PUT(
       new NextRequest("http://localhost/api/integration-settings/slack", {
         method: "PUT",
-        headers: { Cookie: "__Secure-openinspect.session_token=session.signature" },
+        headers: {
+          Cookie: "__Secure-openinspect.session_token=session.signature",
+          "Content-Type": "application/json",
+        },
         body: payload,
       }),
       context

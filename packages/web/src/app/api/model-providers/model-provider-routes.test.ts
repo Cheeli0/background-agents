@@ -14,7 +14,10 @@ import { PUT as setDefaultApiKey } from "../model-provider-account-defaults/[pro
 function request(method: string, body?: unknown) {
   return new NextRequest("http://localhost/api/model-providers/noop/api-key", {
     method,
-    headers: { Cookie: "openinspect.session_token=value" },
+    headers: {
+      Cookie: "openinspect.session_token=value",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }

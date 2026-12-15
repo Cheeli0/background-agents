@@ -25,7 +25,10 @@ describe("bulk skill import BFF routes", () => {
       const response = await handler(
         new NextRequest(`http://localhost/api${path}`, {
           method: "POST",
-          headers: { Cookie: "__Secure-openinspect.session_token=session.signature" },
+          headers: {
+            Cookie: "__Secure-openinspect.session_token=session.signature",
+            "Content-Type": "application/json",
+          },
           body,
         }),
         { params: Promise.resolve(undefined) }

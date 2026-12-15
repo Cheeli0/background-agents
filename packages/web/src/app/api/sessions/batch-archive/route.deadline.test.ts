@@ -57,7 +57,10 @@ it("returns ordered partial outcomes for a maximum slow batch before the proxy d
   const pending = POST(
     new NextRequest("https://web.test/api/sessions/batch-archive", {
       method: "POST",
-      headers: { Cookie: "openinspect.session_token=test-session" },
+      headers: {
+        Cookie: "openinspect.session_token=test-session",
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({ sessionIds: Array.from({ length: 25 }, (_, i) => `session-${i}`) }),
     }) as NextRequest
   );

@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { commitSigningMetadataSchema } from "@open-inspect/shared/types/commit-signing";
 
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
@@ -16,6 +17,10 @@ async function proxy(
 ): Promise<NextResponse> {
   let body: unknown;
   if (method === "PUT") {
+    if (request) {
+      const mediaTypeRejection = enforceJsonBodyContentType(request);
+      if (mediaTypeRejection) return mediaTypeRejection;
+    }
     try {
       body = await request?.json();
     } catch {

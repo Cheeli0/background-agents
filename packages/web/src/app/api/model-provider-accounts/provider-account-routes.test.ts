@@ -72,7 +72,10 @@ describe("provider account BFF routes", () => {
 
   it("proxies device authorization start, poll, and cancel methods", async () => {
     const transactionId = "b".repeat(64);
-    const cookie = { Cookie: "openinspect.session_token=value" };
+    const cookie = {
+      Cookie: "openinspect.session_token=value",
+      "Content-Type": "application/json",
+    };
     await startDeviceAuthorization(
       new NextRequest("http://localhost/api/model-provider-accounts/device-authorizations/openai", {
         method: "POST",
@@ -145,7 +148,10 @@ describe("provider account BFF routes", () => {
 
   it("proxies authorization code start, status, complete, and cancel methods", async () => {
     const transactionId = "f".repeat(64);
-    const cookie = { Cookie: "openinspect.session_token=value" };
+    const cookie = {
+      Cookie: "openinspect.session_token=value",
+      "Content-Type": "application/json",
+    };
     const base = "http://localhost/api/model-provider-accounts/authorization-codes/anthropic";
     await startAuthorizationCode(
       new NextRequest(base, {
