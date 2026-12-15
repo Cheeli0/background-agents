@@ -446,8 +446,11 @@ scopes, or on the environment's row in **Settings > Environments**. Common cause
 
 - **Setup script errors** — A `.openinspect/setup.sh` is failing. Test it locally or check the
   script for commands that might not work in the sandbox environment (Debian Linux with Node.js,
-  Python, and common dev tools). For environment builds, the error names which repository's script
-  failed.
+  Python, and common dev tools). The error names the repository whose script failed and ends with
+  the last lines the script printed. Values of environment variables whose names look like
+  credentials are masked; anything else the script prints is visible to people who can see the build
+  status, so do not print secrets. A script that redirects its own output to a file must print the
+  useful part to stdout before it exits.
 - **Timeout** — Builds have a 30-minute limit by default. If your setup takes longer, look for ways
   to optimize it (e.g., use faster package managers, reduce dependencies). Environment builds run
   one setup script per repository, so large environments approach the limit sooner. The timeout is

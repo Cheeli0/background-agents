@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from sandbox_runtime.repository_boot import RepositoryBoot
+from sandbox_runtime.repository_hooks import FAILURE_OUTPUT_MAX_CHARS
 from sandbox_runtime.runtime_config import BootMode
 from tests.runtime_helpers import make_repository_boot
 
@@ -190,6 +191,108 @@ class TestSetupScriptFailure:
         assert failure.kwargs["boot_mode"] == boot_mode.value
         assert set(failure.kwargs) == {"exit_code", "script", "duration_ms", "boot_mode"}
 
+    async def test_failed_build_reports_redacted_end_of_output(self, tmp_path):
+        sup = _make_repository_boot(tmp_path)
+        _create_setup_script(
+            sup.repo_path,
+            content=(
+                "#!/bin/bash\n"
+                "head -c 100000 /dev/zero | tr '\\0' x; echo\n"
+                'echo "token $API_TOKEN nested nested-private-value $DB_PASSWORD"\n'
+                "echo 'account not found' >&2\n"
+                "exit 3\n"
+            ),
+        )
+        env = {
+            "API_TOKEN": "plain-secret-value",
+            "DB_PASSWORD": "abc123",
+            "VERTEX": '{"credentials_json": "{\\"private_key\\": \\"nested-private-value\\"}"}',
+        }
+
+        with patch.dict("os.environ", env, clear=False):
+            assert await sup.hooks.run_setup(sup.repositories[0], BootMode.BUILD) is False
+
+        output = sup.hooks.build_failure_output
+        assert output.endswith("token *** nested *** ***\naccount not found")
+        assert len(output) <= FAILURE_OUTPUT_MAX_CHARS
+
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    async def test_unsearchable_json_variable_withholds_output_only(self, tmp_path, exit_code):
+        sup = _make_repository_boot(tmp_path)
+        _create_setup_script(
+            sup.repo_path, content=f"#!/bin/bash\necho nested-secret\nexit {exit_code}\n"
+        )
+        config = '{"data":' + "[" * 10_000 + "0" + "]" * 10_000 + ',"token":"nested-secret"}'
+
+        with patch.dict("os.environ", {"CONFIG": config}, clear=False):
+            succeeded = await sup.hooks.run_setup(sup.repositories[0], BootMode.BUILD)
+
+        assert succeeded is (exit_code == 0)
+        assert "nested-secret" not in sup.hooks.build_failure_output
+        assert ("output withheld" in sup.hooks.build_failure_output) is (exit_code != 0)
+
+    async def test_failed_build_masks_secret_longer_than_the_report(self, tmp_path):
+        sup = _make_repository_boot(tmp_path)
+        _create_setup_script(
+            sup.repo_path,
+            content='#!/bin/bash\nprintf "%s" "$API_TOKEN" "$API_TOKEN"; echo; echo failed\nexit 1\n',
+        )
+        secret = "".join(f"{index:05d}" for index in range(14_000))
+
+        with patch.dict("os.environ", {"API_TOKEN": secret}, clear=False):
+            assert await sup.hooks.run_setup(sup.repositories[0], BootMode.BUILD) is False
+
+        assert sup.hooks.build_failure_output == "***\nfailed"
+
+    async def test_failed_build_does_not_report_a_secret_cut_by_the_buffer(self, tmp_path):
+        sup = _make_repository_boot(tmp_path)
+        _create_setup_script(
+            sup.repo_path,
+            content=(
+                '#!/bin/bash\nprintf "%s" "$API_TOKEN"\n'
+                "head -c $((${#API_TOKEN} - 10 + 8000 - 7)) /dev/zero\necho failed\nexit 1\n"
+            ),
+        )
+        secret = "".join(f"{index:05d}" for index in range(200))
+
+        with patch.dict("os.environ", {"API_TOKEN": secret}, clear=True):
+            os.environ["PATH"] = os.defpath
+            assert await sup.hooks.run_setup(sup.repositories[0], BootMode.BUILD) is False
+
+        assert sup.hooks.build_failure_output == "failed"
+
+    @pytest.mark.parametrize(
+        ("env", "printed", "reported"),
+        [
+            pytest.param(
+                {"CONFIG": '{"a": {"token": "first-value"}, "a.token": "second-value"}'},
+                "first-value second-value",
+                "*** ***",
+                id="json-fields-with-the-same-path",
+            ),
+            pytest.param(
+                {"CONFIG": '{"data": ' + "1" * 5000 + ', "token": "after-long-number"}'},
+                "after-long-number",
+                "***",
+                id="json-number-too-long-to-convert",
+            ),
+            pytest.param(
+                {"API_TOKEN": "abcdefgh", "OTHER_TOKEN": "fghijkl"},
+                "abcdefghijkl",
+                "***",
+                id="overlapping-secrets",
+            ),
+        ],
+    )
+    async def test_failed_build_masks_every_secret(self, tmp_path, env, printed, reported):
+        sup = _make_repository_boot(tmp_path)
+        _create_setup_script(sup.repo_path, content=f"#!/bin/bash\necho {printed}\nexit 1\n")
+
+        with patch.dict("os.environ", env, clear=False):
+            assert await sup.hooks.run_setup(sup.repositories[0], BootMode.BUILD) is False
+
+        assert sup.hooks.build_failure_output == reported
+
     async def test_failed_hook_stops_background_writer_before_returning(self, tmp_path):
         sup = _make_repository_boot(tmp_path)
         _create_setup_script(sup.repo_path, content=_background_writer_script(exit_code=1))
@@ -207,7 +310,8 @@ class TestSetupScriptFailure:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(child_pid, signal.SIGKILL)
 
-    async def test_failed_hook_returns_with_detached_background_writer(self, tmp_path):
+    @pytest.mark.parametrize("boot_mode", [BootMode.FRESH, BootMode.BUILD])
+    async def test_failed_hook_returns_with_detached_background_writer(self, tmp_path, boot_mode):
         sup = _make_repository_boot(tmp_path)
         _create_setup_script(
             sup.repo_path,
@@ -217,7 +321,7 @@ class TestSetupScriptFailure:
 
         try:
             async with asyncio.timeout(2):
-                result = await sup.hooks.run_setup(sup.repositories[0], BootMode.FRESH)
+                result = await sup.hooks.run_setup(sup.repositories[0], boot_mode)
             child_pid = int((sup.repo_path / "child.pid").read_text())
             assert result is False
         finally:
@@ -249,7 +353,8 @@ class TestSetupScriptWaitPolicy:
         fake_proc.wait.assert_awaited_once()
         fake_proc.communicate.assert_not_awaited()
 
-    async def test_background_child_does_not_delay_shell_completion(self, tmp_path):
+    @pytest.mark.parametrize("boot_mode", [BootMode.FRESH, BootMode.BUILD])
+    async def test_background_child_does_not_delay_shell_completion(self, tmp_path, boot_mode):
         sup = _make_repository_boot(tmp_path)
         _create_setup_script(
             sup.repo_path,
@@ -259,7 +364,7 @@ class TestSetupScriptWaitPolicy:
 
         try:
             async with asyncio.timeout(2):
-                result = await sup.hooks.run_setup(sup.repositories[0], BootMode.FRESH)
+                result = await sup.hooks.run_setup(sup.repositories[0], boot_mode)
             child_pid = int((sup.repo_path / "child.pid").read_text())
             assert result is True
             await asyncio.sleep(0.1)

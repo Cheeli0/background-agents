@@ -533,6 +533,7 @@ class TestImageBuildMode:
             return_value=_successful_sync(supervisor.repository_boot)
         )
         supervisor.repository_boot.hooks.run_setup = AsyncMock(return_value=False)
+        supervisor.repository_boot.hooks.build_failure_output = "account not found"
         supervisor.shutdown = AsyncMock()
         supervisor._report_fatal_error = AsyncMock()
 
@@ -552,7 +553,7 @@ class TestImageBuildMode:
         assert build_succeeded is False
         callback.report_success.assert_not_called()
         callback.report_failure.assert_awaited_once_with(
-            "setup hook failed for acme/my-repo in build mode"
+            "setup hook failed for acme/my-repo in build mode\n\naccount not found"
         )
 
     @pytest.mark.asyncio

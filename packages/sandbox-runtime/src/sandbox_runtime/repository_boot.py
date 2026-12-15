@@ -291,9 +291,10 @@ class RepositoryBoot:
                         continue
                     setup_success = False
                     if boot_mode is BootMode.BUILD:
-                        raise RuntimeError(
-                            f"setup hook failed for {repo.owner}/{repo.name} in build mode"
-                        )
+                        message = f"setup hook failed for {repo.owner}/{repo.name} in build mode"
+                        if self.hooks.build_failure_output:
+                            message += f"\n\n{self.hooks.build_failure_output}"
+                        raise RuntimeError(message)
                     setup_phase.warning = True
                     self.warnings.record(
                         "setup",

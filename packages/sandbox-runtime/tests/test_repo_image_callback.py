@@ -9,6 +9,7 @@ from sandbox_runtime.repo_image_callback import (
     CALLBACK_TOKEN_ENV,
     CALLBACK_URL_ENV,
     CALLBACK_USER_AGENT,
+    ERROR_MESSAGE_MAX_CHARS,
     FAILURE_CALLBACK_URL_ENV,
     PROVIDER_SESSION_ID_ENV,
     RepoImageBuildCallback,
@@ -152,12 +153,12 @@ async def test_report_failure_posts_to_failed_endpoint_and_truncates_error(monke
         logger=MagicMock(),
     )
 
-    assert await reporter.report_failure("x" * 600)
+    assert await reporter.report_failure("x" * (ERROR_MESSAGE_MAX_CHARS + 100))
 
     assert str(requests[0].url) == "https://cp.test/repo-images/build-failed"
     assert json.loads(requests[0].content) == {
         "build_id": "build-1",
-        "error": "x" * 500,
+        "error": "x" * ERROR_MESSAGE_MAX_CHARS,
         "provider_session_id": "vercel-session-1",
     }
 
