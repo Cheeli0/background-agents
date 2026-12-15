@@ -375,7 +375,7 @@ jobs:
         run: npm ci
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7.6.0
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install Modal and Python dependencies
         run: uv sync --frozen

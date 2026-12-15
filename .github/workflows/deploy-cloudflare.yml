@@ -144,7 +144,7 @@ jobs:
       # Boat base pruning runs through uv after the control plane deploys.
       - name: Setup uv
         if: steps.check.outputs.has-secrets == 'true'
-        uses: astral-sh/setup-uv@v7.6.0
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Deploy Workers
         if: steps.check.outputs.has-secrets == 'true'
