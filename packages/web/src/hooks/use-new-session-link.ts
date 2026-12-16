@@ -68,7 +68,11 @@ export function useNewSessionLink({
   const [harnessSettled, setHarnessSettled] = useState(false);
   const modelApplied = useRef(false);
   const currentPrompt = useRef(prompt);
-  currentPrompt.current = prompt;
+
+  // Declared before the effects that read the ref, so they see the prompt of the same commit.
+  useEffect(() => {
+    currentPrompt.current = prompt;
+  }, [prompt]);
 
   // The address bar, read once on mount: the home page is not wrapped in a Suspense boundary
   // for useSearchParams, and the link only needs reading when the composer opens.
