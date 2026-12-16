@@ -31,6 +31,7 @@ type ConnectedAuthorization = Extract<
   { status: "connected" }
 >;
 
+// react-doctor-disable-next-line react-doctor/no-secrets-in-client-code -- user-facing warning copy; the name only matches the rule's "credential" keyword and the value holds no secret.
 export const ANTHROPIC_CREDENTIAL_ROTATION_WARNING =
   "Sessions that already received this credential keep it until their sandbox exits. Reconnecting rotates what Open Inspect stores; it does not revoke the token at Anthropic.";
 
