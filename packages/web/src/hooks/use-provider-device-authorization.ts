@@ -66,6 +66,7 @@ export function useProviderDeviceAuthorization(
     onConnectedRef.current = onConnected;
   }, [onConnected]);
 
+  // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the teardown clears pollTimer and deadlineTimer, and every path that arms them first checks `active`.
   useEffect(() => {
     let active = true;
     let finished = false;

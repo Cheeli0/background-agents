@@ -436,6 +436,7 @@ export function useSessionTransport(
     const wsUrl = `${WS_URL}/sessions/${sessionId}/ws`;
     console.log("WebSocket connecting to:", wsUrl);
 
+    // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- connect() is not an effect; the connect effect's teardown closes wsRef.current and bumps the connect epoch, so a pending connect never opens a socket after it.
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     ws.onopen = () => handleSocketOpen(ws);
