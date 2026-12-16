@@ -81,7 +81,7 @@ session, the user's App Home model and reasoning effort, the Slack **Default mod
 `DEFAULT_MODEL`.
 
 Slack does not fall back to OpenCode. If the session's harness cannot run the resolved model, the
-bot creates no session and, after its "Starting work..." message, replies in the thread:
+bot creates no session and replies in the thread:
 
 > Model "openai/gpt-5.4" cannot run on the Claude Agent harness. Start your request with `!model`
 > and a model Claude Agent can run, or change your model or agent harness in the Slack app's Home
@@ -89,9 +89,9 @@ bot creates no session and, after its "Starting work..." message, replies in the
 
 App Home lists only models the user's harness can run. If the user's current model cannot run on it,
 the model picker shows "Choose a model" with no selection and says new requests are refused until a
-model is chosen. The App Home "Currently using" summary names the harness. The "Starting work..."
-acknowledgement never names the harness; it names the model and reasoning effort only when they
-differ from the user's App Home defaults.
+model is chosen. The App Home "Currently using" summary names the harness. The session's first plan
+message never names the harness; it names the model and reasoning effort only when they differ from
+the user's App Home defaults.
 
 When the workspace **Agent harness** is Claude Agent, a Slack **Default model** is required. The
 settings form disables **Save** until one is chosen, and the control plane rejects saving Claude

@@ -22,7 +22,7 @@ const soloThreadRecordSchema = z.discriminatedUnion("kind", [
 ]);
 
 /**
- * `owned`: only `ownerUserId` has posted, and the acknowledgement told them so.
+ * `owned`: only `ownerUserId` has posted, and the session's first plan message told them so.
  * `blocked`: another person posted, and instructions need a mention for good.
  */
 export type SoloThreadRecord = z.infer<typeof soloThreadRecordSchema>;

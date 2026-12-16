@@ -22,6 +22,20 @@ export interface PlanTask {
   calls: number;
 }
 
+/**
+ * What a session's first turn adds to its plan: a first step for the launch,
+ * and the session's notices and link under the plan. Later turns have none.
+ */
+export interface SessionCard {
+  /** The session's page in the web app. */
+  sessionUrl?: string;
+  /** Short lines shown under the plan, such as a non-default model. */
+  notices: string[];
+}
+
+/** The first turn's first step, in progress until the session's first tool call. */
+export const STARTING_STEP_TITLE = "Starting work";
+
 /** Steps shown; older ones are folded into the first row. Slack allows 50. */
 const MAX_TASKS = 12;
 const MAX_DETAIL_LENGTH = 150;
@@ -70,8 +84,14 @@ function formatDetail(call: ToolCallSummary): string | undefined {
  * the last is complete; the last is in progress while the turn works, and
  * complete or an error once it has ended.
  */
-export function buildPlanTasks(toolCalls: ToolCallSummary[], outcome: TurnOutcome): PlanTask[] {
-  const tasks: PlanTask[] = [];
+export function buildPlanTasks(
+  toolCalls: ToolCallSummary[],
+  outcome: TurnOutcome,
+  starting = false
+): PlanTask[] {
+  const tasks: PlanTask[] = starting
+    ? [{ title: STARTING_STEP_TITLE, status: "complete", calls: 0 }]
+    : [];
   for (const call of toolCalls) {
     const title = stepTitle(call.tool);
     const detail = formatDetail(call);
@@ -111,23 +131,44 @@ export interface RenderedProgress {
 
 export function renderProgress(
   toolCalls: ToolCallSummary[],
-  outcome: TurnOutcome
+  outcome: TurnOutcome,
+  card?: SessionCard
 ): RenderedProgress {
-  const tasks = buildPlanTasks(toolCalls, outcome);
+  const tasks = buildPlanTasks(toolCalls, outcome, Boolean(card));
   const title = PLAN_TITLES[outcome];
+  const blocks: Array<Record<string, unknown>> = [
+    {
+      type: "plan",
+      title,
+      tasks: tasks.map((task, index) => ({
+        task_id: `step_${index}`,
+        title: task.title,
+        status: task.status,
+        ...(task.detail ? { details: richText(task.detail) } : {}),
+      })),
+    },
+  ];
+  // Slack falls back to `text` wherever Block Kit is not rendered, so the
+  // notices are said there too.
+  const notices = card?.notices ?? [];
+  for (const notice of notices) {
+    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: notice }] });
+  }
+  if (card?.sessionUrl) {
+    blocks.push({
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          text: { type: "plain_text", text: "View Session" },
+          url: card.sessionUrl,
+          action_id: "view_session",
+        },
+      ],
+    });
+  }
   return {
-    text: `${title}: ${tasks[tasks.length - 1].title}`,
-    blocks: [
-      {
-        type: "plan",
-        title,
-        tasks: tasks.map((task, index) => ({
-          task_id: `step_${index}`,
-          title: task.title,
-          status: task.status,
-          ...(task.detail ? { details: richText(task.detail) } : {}),
-        })),
-      },
-    ],
+    text: [`${title}: ${tasks[tasks.length - 1].title}`, ...notices].join("\n"),
+    blocks,
   };
 }

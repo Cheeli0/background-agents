@@ -111,3 +111,57 @@ describe("renderProgress", () => {
     expect(renderProgress([call("read")], outcome).blocks[0]).toMatchObject({ title });
   });
 });
+
+describe("renderProgress with a session card", () => {
+  const card = {
+    sessionUrl: "https://app.test/session/session-1",
+    notices: ["Session defaults: Claude Haiku 4.5"],
+  };
+  const statuses = (rendered: ReturnType<typeof renderProgress>) =>
+    (rendered.blocks[0] as { tasks: Array<{ title: string; status: string }> }).tasks.map(
+      (task) => [task.title, task.status]
+    );
+
+  it("starts with the Starting work step in progress, the notices and the link under the plan", () => {
+    const rendered = renderProgress([], "working", card);
+    expect(rendered.text).toBe("Working on it: Starting work\nSession defaults: Claude Haiku 4.5");
+    expect(statuses(rendered)).toEqual([["Starting work", "in_progress"]]);
+    expect(rendered.blocks.slice(1)).toEqual([
+      {
+        type: "context",
+        elements: [{ type: "mrkdwn", text: "Session defaults: Claude Haiku 4.5" }],
+      },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: "View Session" },
+            url: "https://app.test/session/session-1",
+            action_id: "view_session",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("completes Starting work on the first tool call", () => {
+    expect(statuses(renderProgress([call("read")], "working", card))).toEqual([
+      ["Starting work", "complete"],
+      ["Exploring the code", "in_progress"],
+    ]);
+  });
+
+  it("keeps the card once the turn has ended, even without tool calls", () => {
+    const rendered = renderProgress([], "done", card);
+    expect(rendered.blocks[0]).toMatchObject({ title: "Finished" });
+    expect(statuses(rendered)).toEqual([["Starting work", "complete"]]);
+    expect(rendered.blocks.at(-1)).toMatchObject({ type: "actions" });
+  });
+
+  it("shows no link without a web app URL", () => {
+    const rendered = renderProgress([], "working", { notices: [] });
+    expect(rendered.blocks).toHaveLength(1);
+    expect(rendered.text).toBe("Working on it: Starting work");
+  });
+});

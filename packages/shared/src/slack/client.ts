@@ -261,15 +261,22 @@ export function postMessage(
     thread_ts?: string;
     blocks?: unknown[];
     reply_broadcast?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<SlackEnvelope<{ channel: string; ts: string }>> {
-  return slackPost(token, "chat.postMessage", postedMessagePayloadSchema, {
-    channel,
-    text,
-    thread_ts: options?.thread_ts,
-    blocks: options?.blocks,
-    reply_broadcast: options?.reply_broadcast,
-  });
+  return slackPost(
+    token,
+    "chat.postMessage",
+    postedMessagePayloadSchema,
+    {
+      channel,
+      text,
+      thread_ts: options?.thread_ts,
+      blocks: options?.blocks,
+      reply_broadcast: options?.reply_broadcast,
+    },
+    options?.signal
+  );
 }
 
 export function postBlocks(
@@ -352,6 +359,10 @@ export function updateMessage(
     text,
     blocks: options?.blocks,
   });
+}
+
+export function deleteMessage(token: string, channel: string, ts: string): Promise<SlackEnvelope> {
+  return slackPost(token, "chat.delete", noPayloadSchema, { channel, ts });
 }
 
 export function addReaction(

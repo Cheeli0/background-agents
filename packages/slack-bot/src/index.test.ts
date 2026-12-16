@@ -247,7 +247,7 @@ describe("POST /events", () => {
     slackFetch.mockRestore();
   });
 
-  it("sets Starting status for a new app mention before session creation", async () => {
+  it("sets Starting status for a new app mention once its plan is posted", async () => {
     const order: string[] = [];
     const slackFetch = mockSlackFetch(order);
     const env = makeSessionEnv(order, { teamId: "team-a" });
@@ -270,7 +270,7 @@ describe("POST /events", () => {
 
     await flushWaitUntil(ctx);
     await flushWaitUntil(ctx, 1);
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(3);
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(2);
 
     expect(statusFetchBodies(slackFetch)).toContainEqual(
       expect.objectContaining({
@@ -279,8 +279,12 @@ describe("POST /events", () => {
         status: "processing",
       })
     );
-    expect(startingStatusBodies(slackFetch)).toHaveLength(2);
-    expect(order.indexOf("status")).toBeLessThan(order.indexOf("session"));
+    // Slack's stop button shows with `processing`, so the plan goes up first,
+    // and the prompt only once the status is written.
+    expect(startingStatusBodies(slackFetch)).toHaveLength(1);
+    expect(order.indexOf("session")).toBeLessThan(order.indexOf("post"));
+    expect(order.indexOf("post")).toBeLessThan(order.indexOf("status"));
+    expect(order.indexOf("status")).toBeLessThan(order.indexOf("prompt"));
     expect(mockGetUserInfo).toHaveBeenCalledOnce();
 
     const postBodies = slackApiBodies(slackFetch, "chat.postMessage");
@@ -307,14 +311,27 @@ describe("POST /events", () => {
       { expirationTtl: 7 * 24 * 60 * 60 }
     );
 
-    const updateBodies = slackApiBodies(slackFetch, "chat.update");
-    expect(updateBodies).toEqual(
+    // The request is acknowledged with a reaction, and the first turn's plan
+    // carries the session's link.
+    expect(slackApiBodies(slackFetch, "reactions.add")).toEqual([
+      expect.objectContaining({ channel: "C123", timestamp: "111.222", name: "eyes" }),
+    ]);
+    expect(promptFetchBodies(env.CONTROL_PLANE.fetch)).toEqual([
+      expect.objectContaining({
+        callbackContext: expect.objectContaining({ reactionMessageTs: "111.222" }),
+      }),
+    ]);
+    expect(postBodies).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           channel: "C123",
-          ts: "222.333",
-          text: "Starting work...",
+          thread_ts: "111.222",
+          text: "Working on it: Starting work",
           blocks: expect.arrayContaining([
+            expect.objectContaining({
+              type: "plan",
+              tasks: [expect.objectContaining({ title: "Starting work", status: "in_progress" })],
+            }),
             expect.objectContaining({
               type: "actions",
               elements: expect.arrayContaining([
@@ -449,11 +466,8 @@ describe("POST /events", () => {
     if (!pickerBlock) throw new Error("expected request-bound picker block");
     const pickerBlockId = String(pickerBlock.block_id);
     const requestId = pickerBlockId.slice("target_picker:".length);
-    // The question waits on the user, so the thread no longer shows work.
-    expect(statusFetchBodies(slackFetch).map((body) => body.status)).toEqual([
-      "processing",
-      "active",
-    ]);
+    // A question that waits on the user never shows the thread as working.
+    expect(statusFetchBodies(slackFetch)).toEqual([]);
 
     expect(mockGetUserInfo).toHaveBeenCalledOnce();
     await expect(
@@ -781,7 +795,7 @@ describe("POST /events", () => {
     slackFetch.mockRestore();
   });
 
-  it("sets Starting status for a direct message", async () => {
+  it("sets Starting status for a direct message once its plan is posted", async () => {
     const order: string[] = [];
     const slackFetch = mockSlackFetch(order);
     const env = makeSessionEnv(order);
@@ -810,8 +824,9 @@ describe("POST /events", () => {
         status: "processing",
       })
     );
-    expect(startingStatusBodies(slackFetch)).toHaveLength(2);
-    expect(order.indexOf("status")).toBeLessThan(order.indexOf("session"));
+    expect(startingStatusBodies(slackFetch)).toHaveLength(1);
+    expect(order.indexOf("post")).toBeLessThan(order.indexOf("status"));
+    expect(order.indexOf("status")).toBeLessThan(order.indexOf("prompt"));
     expect(sessionFetchBodies(env.CONTROL_PLANE.fetch)).toEqual([
       expect.objectContaining({ teamId: null }),
     ]);
@@ -1562,11 +1577,8 @@ describe("POST /events", () => {
         expect(slackApiBodies(slackFetch, "chat.postMessage")).toEqual([
           expect.objectContaining({ thread_ts: "111.222", text: expect.stringContaining(reply) }),
         ]);
-        // No turn starts, so the request takes back the working status it showed.
-        expect(statusFetchBodies(slackFetch).map((body) => body.status)).toEqual([
-          "processing",
-          "active",
-        ]);
+        // A launch shows the status only once its plan is up, so a refusal shows none.
+        expect(statusFetchBodies(slackFetch)).toEqual([]);
 
         slackFetch.mockRestore();
       }
@@ -1575,7 +1587,6 @@ describe("POST /events", () => {
     it("titles the session with the request's first line", async () => {
       const slackFetch = mockSlackFetch();
       const env = makeSessionEnv([], { teamId: "team-a" });
-      refuseEnrollment(env, unavailable);
       const ctx = makeCtx();
 
       await app.fetch(
@@ -1920,7 +1931,7 @@ describe("POST /events", () => {
     }
 
     function sessionDefaultsNotices(slackFetch: ReturnType<typeof mockSlackFetch>) {
-      return slackApiBodies(slackFetch, "chat.update").flatMap((body) =>
+      return slackApiBodies(slackFetch, "chat.postMessage").flatMap((body) =>
         ((body.blocks ?? []) as Array<{ type: string; elements?: Array<{ text: string }> }>)
           .filter((block) => block.type === "context")
           .map((block) => block.elements?.[0]?.text)
@@ -1987,7 +1998,6 @@ describe("POST /events", () => {
 
       expect(sessionFetchBodies(env.CONTROL_PLANE.fetch)).toEqual([]);
       expect(postedTexts(slackFetch)).toEqual([
-        "Starting work...",
         'Model "openai/gpt-5.4" cannot run on the Claude Agent harness. Start your request with `!model` and a model Claude Agent can run, or change your model or agent harness in the Slack app\'s Home tab.',
       ]);
     });
@@ -2124,7 +2134,6 @@ describe("POST /events", () => {
             await flushWaitUntil(ctx, index);
 
           expectedTexts.push(
-            "Starting work...",
             'Your requested model "GPT 5.4" is no longer enabled. Start a new request with `!model` and an enabled model.'
           );
           expect(postedTexts(slackFetch)).toEqual(expectedTexts);
@@ -3062,7 +3071,7 @@ describe("POST /events", () => {
         ],
       },
       true,
-      2,
+      0,
       "didn't start on this request",
     ],
     [
@@ -3091,7 +3100,7 @@ describe("POST /events", () => {
         ],
       },
       true,
-      2,
+      0,
       "didn't start on this request",
     ],
     [
@@ -3354,7 +3363,7 @@ describe("POST /interactions", () => {
     slackFetch.mockRestore();
   });
 
-  it("sets Starting status for repo-selection starts before session creation", async () => {
+  it("sets Starting status for repo-selection starts once the plan is posted", async () => {
     const order: string[] = [];
     const slackFetch = mockSlackFetch(order);
     const env = makeSessionEnv(order);
@@ -3398,8 +3407,9 @@ describe("POST /interactions", () => {
       })
     );
     expect(startingStatusBodies(slackFetch)).toHaveLength(1);
-    expect(order.indexOf("repos")).toBeLessThan(order.indexOf("status"));
-    expect(order.indexOf("status")).toBeLessThan(order.indexOf("session"));
+    expect(order.indexOf("session")).toBeLessThan(order.indexOf("post"));
+    expect(order.indexOf("post")).toBeLessThan(order.indexOf("status"));
+    expect(order.indexOf("status")).toBeLessThan(order.indexOf("prompt"));
 
     const postBodies = slackApiBodies(slackFetch, "chat.postMessage");
     expect(postBodies.some((body) => String(body.text).includes("Session started!"))).toBe(false);
@@ -3409,10 +3419,11 @@ describe("POST /interactions", () => {
       // The clarification message collapses to text with no blocks, which is
       // what makes Slack drop its picker.
       { channel: "C123", ts: "111.222", text: "Using *acme/app*" },
+    ]);
+    expect(postBodies).toEqual([
       expect.objectContaining({
         channel: "C123",
-        ts: "222.333",
-        text: "Starting work...",
+        text: "Working on it: Starting work",
         blocks: expect.arrayContaining([
           expect.objectContaining({
             type: "actions",

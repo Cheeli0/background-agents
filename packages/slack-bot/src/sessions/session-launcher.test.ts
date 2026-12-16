@@ -8,11 +8,24 @@ import type { SlackSessionTarget } from "../targets";
 import type { SlackActorIdentity } from "../user-identity";
 import { getUserRepoBranchPreference } from "../branch-preferences";
 import type * as BranchPreferencesModule from "../branch-preferences";
-import { createSession } from "./control-plane-client";
+import { checkPublicationAccess, createSession } from "./control-plane-client";
 import { deliverPrompt } from "./prompt-delivery";
 import { buildThreadSession, storeThreadSession } from "./thread-session-store";
 import type * as ThreadSessionStoreModule from "./thread-session-store";
-import { startSessionAndSendPrompt, type SlackLaunchSettings } from "./session-launcher";
+import {
+  announceLaunchedSession,
+  LAUNCH_PLAN_BUDGET_MS,
+  startSessionAndSendPrompt,
+  type SlackLaunchSettings,
+} from "./session-launcher";
+import type { StartingStatus } from "../messages/blocks";
+import {
+  abandonLaunchPlan,
+  claimLaunchPlan,
+  finishLaunchPlan,
+  postLaunchPlan,
+} from "../progress/progress-message";
+import { armSoloThread } from "../solo-threads";
 
 vi.mock("@open-inspect/shared/slack", async (importOriginal) => ({
   ...(await importOriginal<typeof SlackModule>()),
@@ -28,7 +41,17 @@ vi.mock("../branch-preferences", async (importOriginal) => ({
   ...(await importOriginal<typeof BranchPreferencesModule>()),
   getUserRepoBranchPreference: vi.fn(),
 }));
-vi.mock("./control-plane-client", () => ({ createSession: vi.fn() }));
+vi.mock("./control-plane-client", () => ({
+  createSession: vi.fn(),
+  checkPublicationAccess: vi.fn(),
+}));
+vi.mock("../progress/progress-message", () => ({
+  postLaunchPlan: vi.fn(),
+  claimLaunchPlan: vi.fn(),
+  finishLaunchPlan: vi.fn(),
+  abandonLaunchPlan: vi.fn(),
+}));
+vi.mock("../solo-threads", () => ({ armSoloThread: vi.fn() }));
 vi.mock("./prompt-delivery", () => ({ deliverPrompt: vi.fn() }));
 vi.mock("./thread-session-store", async (importOriginal) => {
   const actual = await importOriginal<typeof ThreadSessionStoreModule>();
@@ -75,6 +98,11 @@ const launchSettings: SlackLaunchSettings = {
     harness: "opencode",
   },
 };
+const startingStatus: StartingStatus = {
+  show: vi.fn(),
+  clear: vi.fn(),
+  written: vi.fn(async () => undefined),
+};
 const options = {
   target: repositoryTarget,
   channel: "C123",
@@ -82,7 +110,14 @@ const options = {
   messageText: "Fix it",
   actor,
   launchSettings,
+  startingStatus,
 };
+
+beforeEach(() => {
+  vi.mocked(postLaunchPlan).mockResolvedValue({ kind: "posted", ts: "111.444" });
+  vi.mocked(checkPublicationAccess).mockResolvedValue("allowed");
+  vi.mocked(armSoloThread).mockResolvedValue(false);
+});
 
 describe("startSessionAndSendPrompt team boundaries", () => {
   beforeEach(() => {
@@ -391,7 +426,7 @@ describe("startSessionAndSendPrompt provider connection", () => {
     async (modelSource) => {
       const env = { ...makeEnv(), DEFAULT_MODEL: anthropicModel } as Env;
 
-      const result = await startSessionAndSendPrompt(env, {
+      await startSessionAndSendPrompt(env, {
         ...options,
         launchSettings: settings(modelSource, anthropicModel),
       });
@@ -400,12 +435,10 @@ describe("startSessionAndSendPrompt provider connection", () => {
         env,
         expect.objectContaining({ model: TEST_MODELS.reasoning })
       );
-      expect(result).toEqual(
-        expect.objectContaining({
-          sessionDefaults: expect.objectContaining({ model: TEST_MODELS.reasoning }),
-          differsFromUserDefaults: true,
-        })
-      );
+      // The plan's card names the model the session runs instead.
+      expect(vi.mocked(postLaunchPlan).mock.calls[0][2].notices).toEqual([
+        expect.stringMatching(/^Session defaults: /),
+      ]);
     }
   );
 
@@ -583,4 +616,197 @@ describe("startSessionAndSendPrompt provider connection", () => {
       expect(deliverPrompt).not.toHaveBeenCalled();
     }
   );
+});
+
+describe("startSessionAndSendPrompt plan and status", () => {
+  const env = { ...makeEnv(), WEB_APP_URL: "https://app.example" } as Env;
+  const card = { sessionUrl: "https://app.example/session/session-1", notices: [] };
+  const turn = {
+    sessionId: "session-1",
+    messageId: "message-1",
+    channel: "C123",
+    threadTs: "111.222",
+    traceId: undefined,
+  };
+  const plan = { kind: "posted", ts: "111.444" } as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(postLaunchPlan).mockResolvedValue(plan);
+    vi.mocked(claimLaunchPlan).mockResolvedValue("claimed");
+    vi.mocked(checkPublicationAccess).mockResolvedValue("allowed");
+    vi.mocked(armSoloThread).mockResolvedValue(false);
+    vi.mocked(createSession).mockResolvedValue({ sessionId: "session-1", status: "created" });
+    vi.mocked(deliverPrompt).mockResolvedValue({ ok: true, data: { messageId: "message-1" } });
+    vi.mocked(postMessage).mockResolvedValue({ ok: true, channel: "C123", ts: "111.333" });
+  });
+
+  it("posts the plan, shows the status, sends the prompt, then claims the turn", async () => {
+    const order: string[] = [];
+    vi.mocked(postLaunchPlan).mockImplementation(async () => {
+      order.push("plan");
+      return plan;
+    });
+    vi.mocked(startingStatus.show).mockImplementation(() => order.push("status"));
+    vi.mocked(startingStatus.written).mockImplementation(async () => {
+      order.push("written");
+    });
+    vi.mocked(deliverPrompt).mockImplementation(async () => {
+      order.push("prompt");
+      return { ok: true, data: { messageId: "message-1" } };
+    });
+    vi.mocked(claimLaunchPlan).mockImplementation(async () => {
+      order.push("claim");
+      return "claimed";
+    });
+    vi.mocked(storeThreadSession).mockImplementation(async () => {
+      order.push("store");
+    });
+
+    const result = await startSessionAndSendPrompt(env, { ...options, statusTitle: "Fix it" });
+
+    expect(order).toEqual(["plan", "status", "written", "prompt", "claim", "store"]);
+    expect(postLaunchPlan).toHaveBeenCalledWith(
+      env,
+      { channel: "C123", threadTs: "111.222", traceId: undefined },
+      card,
+      expect.any(AbortSignal)
+    );
+    expect(startingStatus.show).toHaveBeenCalledWith("111.222", "Fix it");
+    expect(claimLaunchPlan).toHaveBeenCalledWith(env, turn, plan, card);
+    expect(result).toEqual({
+      sessionId: "session-1",
+      messageId: "message-1",
+      plan: { ts: "111.444", claim: "claimed" },
+      card,
+    });
+    // Arming waits for the caller to announce the session.
+    expect(armSoloThread).not.toHaveBeenCalled();
+    expect(finishLaunchPlan).not.toHaveBeenCalled();
+    expect(abandonLaunchPlan).not.toHaveBeenCalled();
+  });
+
+  it.each(["denied", "unavailable"] as const)(
+    "posts no plan when the channel's access is %s",
+    async (access) => {
+      vi.mocked(checkPublicationAccess).mockResolvedValue(access);
+      vi.mocked(claimLaunchPlan).mockResolvedValue("none");
+
+      const result = await startSessionAndSendPrompt(env, options);
+
+      expect(postLaunchPlan).not.toHaveBeenCalled();
+      expect(startingStatus.show).toHaveBeenCalled();
+      expect(claimLaunchPlan).toHaveBeenCalledWith(env, turn, { kind: "refused" }, card);
+      expect(result).not.toHaveProperty("plan");
+    }
+  );
+
+  it("sends the prompt without a plan when the access check outlasts the budget", async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    try {
+      vi.mocked(checkPublicationAccess).mockReturnValue(new Promise(() => {}));
+      const launched = startSessionAndSendPrompt(env, options);
+      await vi.waitFor(() => expect(checkPublicationAccess).toHaveBeenCalled());
+      controller.abort(new DOMException("budget", "TimeoutError"));
+
+      expect(await launched).not.toBeNull();
+      expect(timeout).toHaveBeenCalledWith(LAUNCH_PLAN_BUDGET_MS);
+      expect(postLaunchPlan).not.toHaveBeenCalled();
+      expect(deliverPrompt).toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("posts the plan within the budget it shares with the access check", async () => {
+    await startSessionAndSendPrompt(env, options);
+    expect(postLaunchPlan).toHaveBeenCalledWith(
+      env,
+      expect.anything(),
+      card,
+      expect.any(AbortSignal)
+    );
+  });
+
+  it("deletes the plan when the prompt is not accepted", async () => {
+    vi.mocked(deliverPrompt).mockResolvedValue({ ok: false, reason: "transient" });
+
+    expect(await startSessionAndSendPrompt(env, options)).toBeNull();
+
+    expect(abandonLaunchPlan).toHaveBeenCalledWith(
+      env,
+      { channel: "C123", threadTs: "111.222", traceId: undefined },
+      plan
+    );
+    expect(claimLaunchPlan).not.toHaveBeenCalled();
+    expect(storeThreadSession).not.toHaveBeenCalled();
+  });
+
+  it("posts no plan and shows no status when the launch is refused before creation", async () => {
+    vi.mocked(createSession).mockResolvedValue({ error: { status: 403, code: "not_member" } });
+
+    expect(await startSessionAndSendPrompt(env, options)).toBeNull();
+
+    expect(postLaunchPlan).not.toHaveBeenCalled();
+    expect(startingStatus.show).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, "claimed", true],
+    [false, "claimed", false],
+    [true, "lost", true],
+  ] as const)(
+    "finishes the plan with the solo hint only when armed (armed %s, claim %s)",
+    async (armed, claim, hinted) => {
+      vi.mocked(armSoloThread).mockResolvedValue(armed);
+      const session = {
+        sessionId: "session-1",
+        messageId: "message-1",
+        plan: { ts: "111.444", claim },
+        card,
+      };
+
+      await announceLaunchedSession(
+        env,
+        { channel: "C123", threadTs: "111.222", ownerUserId: "U123", session },
+        "trace-1"
+      );
+
+      expect(armSoloThread).toHaveBeenCalledWith(
+        env,
+        { channel: "C123", threadTs: "111.222", ownerUserId: "U123" },
+        "trace-1"
+      );
+      expect(finishLaunchPlan).toHaveBeenCalledWith(
+        env,
+        { ...turn, traceId: "trace-1" },
+        "111.444",
+        claim,
+        hinted
+          ? {
+              ...card,
+              notices: [
+                "You can reply without mentioning me while you are the only person in this thread.",
+              ],
+            }
+          : card,
+        hinted
+      );
+    }
+  );
+
+  it("arms the thread but leaves Slack alone when the launch has no plan", async () => {
+    vi.mocked(armSoloThread).mockResolvedValue(true);
+    const session = { sessionId: "session-1", messageId: "message-1", card };
+
+    await announceLaunchedSession(
+      env,
+      { channel: "C123", threadTs: "111.222", ownerUserId: "U123", session },
+      "trace-1"
+    );
+
+    expect(armSoloThread).toHaveBeenCalled();
+    expect(finishLaunchPlan).not.toHaveBeenCalled();
+  });
 });

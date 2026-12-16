@@ -3,9 +3,8 @@ import { getModelDisplayName } from "@open-inspect/shared/models";
 import { escapeMrkdwnText } from "@open-inspect/shared/slack";
 import { setAgentSessionStatusBestEffort } from "../activity-status";
 import type { ModelSelection } from "../inline-flags";
+import type { SessionCard } from "../progress/plan";
 import type { BackgroundTaskScheduler, Env } from "../types";
-
-const WORKING_MESSAGE_TEXT = "Starting work...";
 
 const SOLO_THREAD_HINT =
   "You can reply without mentioning me while you are the only person in this thread.";
@@ -79,7 +78,7 @@ export function createStartingStatus(
 
 /**
  * Describe a session's model and reasoning when they are not the user's App
- * Home defaults. Returns undefined for the common case so the acknowledgement
+ * Home defaults. Returns undefined for the common case so the session card
  * stays bare unless there is something to report.
  */
 export function formatSessionDefaultsNotice(launch: {
@@ -141,56 +140,26 @@ export function formatSoloThreadEndedNotice(botUserId: string): string {
   return `This thread now has multiple people. From now on, mention <@${botUserId}> to send an instruction to this session.`;
 }
 
-export interface WorkingMessage {
-  /** Also the notification preview and the screen-reader fallback. */
-  text: string;
-  blocks: Array<Record<string, unknown>>;
+/**
+ * What the first turn's progress message shows under its plan: the session's
+ * link, and lines for a non-default session or a solo thread, so neither needs
+ * a message of its own.
+ */
+/** The card with the hint that its owner may reply without a mention. */
+export function withSoloThreadHint(card: SessionCard): SessionCard {
+  return { ...card, notices: [...card.notices, SOLO_THREAD_HINT] };
 }
 
-/**
- * The whole acknowledgement, so `text` and `blocks` cannot drift apart. Slack
- * falls back to `text` wherever Block Kit is not rendered, so anything the
- * blocks say has to be said there too.
- */
-export function buildWorkingMessage(
-  options: {
-    sessionId?: string;
-    webAppUrl?: string;
-    sessionDefaultsNotice?: string;
-    /** The thread is armed as a solo thread, so its owner may reply without a mention. */
-    soloThreadHint?: boolean;
-  } = {}
-): WorkingMessage {
-  const contextLines = [
-    options.sessionDefaultsNotice,
-    options.soloThreadHint ? SOLO_THREAD_HINT : undefined,
-  ].filter((line) => line !== undefined);
-  const blocks: Array<Record<string, unknown>> = [
-    {
-      type: "section",
-      text: {
-        type: "mrkdwn",
-        text: WORKING_MESSAGE_TEXT,
-      },
-    },
-  ];
-  // Context lines on the acknowledgement that is already in the thread, so a
-  // non-default session or a solo thread is visible without a message of its own.
-  for (const line of contextLines) {
-    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: line }] });
-  }
-  if (options.sessionId && options.webAppUrl) {
-    blocks.push({
-      type: "actions",
-      elements: [
-        {
-          type: "button",
-          text: { type: "plain_text", text: "View Session" },
-          url: `${options.webAppUrl}/session/${options.sessionId}`,
-          action_id: "view_session",
-        },
-      ],
-    });
-  }
-  return { text: [WORKING_MESSAGE_TEXT, ...contextLines].join("\n"), blocks };
+export function buildSessionCard(options: {
+  sessionId: string;
+  webAppUrl?: string;
+  sessionDefaultsNotice?: string;
+}): SessionCard {
+  const notices = options.sessionDefaultsNotice ? [options.sessionDefaultsNotice] : [];
+  return {
+    ...(options.webAppUrl
+      ? { sessionUrl: `${options.webAppUrl}/session/${options.sessionId}` }
+      : {}),
+    notices,
+  };
 }
