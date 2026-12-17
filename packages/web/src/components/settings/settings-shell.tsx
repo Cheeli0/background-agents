@@ -111,7 +111,7 @@ function SettingsShellContent({ children }: { children: React.ReactNode }) {
             router.push(`/settings?tab=${category}`);
           }}
         />
-        <main className="min-w-0 flex-1 overflow-y-auto px-8 py-10 lg:px-12">
+        <main className="relative min-w-0 flex-1 overflow-y-auto px-8 py-10 lg:px-12">
           <div className="mx-auto max-w-3xl">{children}</div>
         </main>
       </div>

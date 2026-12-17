@@ -190,6 +190,14 @@ describe("SettingsShell", () => {
     expect(screen.getByText("Integration settings")).toBeInTheDocument();
   });
 
+  it("makes the desktop scroll container the containing block for screen-reader-only content", () => {
+    mocks.pathname = "/settings/integrations/github";
+
+    render(<SettingsShell>Integration settings</SettingsShell>);
+
+    expect(screen.getByRole("main")).toHaveClass("relative", "overflow-y-auto");
+  });
+
   it("highlights Workspace access for nested member detail routes and redirects unauthorized viewers", () => {
     mocks.pathname = "/settings/members/11111111111111111111111111111111";
 
