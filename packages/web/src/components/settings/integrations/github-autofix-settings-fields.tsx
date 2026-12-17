@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   GITHUB_AUTOFIX_DEFAULT_ATTEMPT_LIMIT,
+  GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS,
   type ResolvedGitHubAutofixSettings,
 } from "@open-inspect/shared";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -61,6 +63,13 @@ export function GitHubAutofixSettingsFields({
     key: K,
     next: ResolvedGitHubAutofixSettings[K]
   ) => onChange({ ...value, [key]: next }, key);
+  const addReviewBot = (login: string) => {
+    const next = parseBotUsernames([...value.allowedReviewBots, login].join(","));
+    editingBotUsernames.current = false;
+    setBotUsernames(next.join(", "));
+    update("allowedReviewBots", next);
+    onDirty();
+  };
   const rowClass = compact
     ? "flex items-center justify-between gap-3 py-1"
     : "flex items-center justify-between gap-3 px-3 py-2 border border-border rounded-sm";
@@ -127,7 +136,7 @@ export function GitHubAutofixSettingsFields({
           className={compact ? "h-8 text-xs" : undefined}
         />
         <span className="block text-xs text-muted-foreground mt-1">
-          Comma-separated exact usernames. Bot-authored top-level comments are not eligible.
+          Comma-separated exact logins. Bot-authored top-level comments are not eligible.
         </span>
         {value.allowedReviewBots.length > 0 && (
           <span className="block text-xs text-amber-600 dark:text-amber-400 mt-1">
@@ -136,6 +145,46 @@ export function GitHubAutofixSettingsFields({
           </span>
         )}
       </label>
+
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-xs text-muted-foreground">Add:</span>
+          {GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS.map((bot) => (
+            <Button
+              key={bot.login}
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-label={`Add ${bot.name} (${bot.login})`}
+              disabled={value.allowedReviewBots.includes(bot.login)}
+              onClick={() => addReviewBot(bot.login)}
+            >
+              {bot.name}
+            </Button>
+          ))}
+        </div>
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">Which login do I enter?</summary>
+          <div className="mt-1 space-y-1">
+            <p>
+              Enter the login the GitHub REST API returns as the review author, including the{" "}
+              <code>[bot]</code> suffix. Matching ignores case. The webhook payload can show a
+              different display name (for example <code>Copilot</code>); that does not work.
+            </p>
+            <ul className="list-disc pl-4">
+              {GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS.map((bot) => (
+                <li key={bot.login}>
+                  {bot.name}: <code>{bot.login}</code>
+                </li>
+              ))}
+            </ul>
+            <p>
+              For any other bot, find its login on a pull request it reviewed:{" "}
+              <code>{"gh api repos/OWNER/REPO/pulls/N/reviews --jq '.[].user.login'"}</code>
+            </p>
+          </div>
+        </details>
+      </div>
 
       <div>
         <span className="block text-xs font-medium text-muted-foreground mb-1">

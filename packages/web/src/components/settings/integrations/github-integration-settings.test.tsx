@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
+import { GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS } from "@open-inspect/shared";
 import type { ModelProviderAccount } from "@open-inspect/shared/types/provider-accounts";
 import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import type { EnrichedRepository } from "@open-inspect/shared/types/repository-catalog";
@@ -447,6 +448,51 @@ describe("GitHubIntegrationSettings", () => {
       expect.objectContaining({
         body: expect.stringContaining(
           '"allowedReviewBots":["coderabbitai[bot]","renovate[bot]"],"maxAttemptsPerPrPer24Hours":75'
+        ),
+      })
+    );
+  });
+
+  it("explains which exact login to enter for known review bots", () => {
+    setupSWR({ global: { defaults: { autoReviewOnOpen: true } } });
+
+    render(<GitHubIntegrationSettings />);
+
+    expect(screen.getByText(/including the/i)).toHaveTextContent(/\[bot\] suffix/);
+    expect(screen.getByText(/matching ignores case/i)).toBeInTheDocument();
+    for (const bot of GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS) {
+      expect(screen.getByText(bot.login)).toBeInTheDocument();
+    }
+    expect(screen.getByText("copilot-pull-request-reviewer[bot]")).toBeInTheDocument();
+    expect(
+      screen.getByText("gh api repos/OWNER/REPO/pulls/N/reviews --jq '.[].user.login'")
+    ).toBeInTheDocument();
+  });
+
+  it("adds a suggested review bot login once and persists it", async () => {
+    const user = userEvent.setup();
+    setupSWR({ global: { defaults: { autoReviewOnOpen: true } } });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    const input = screen.getByRole("textbox", { name: "Exact third-party review bots" });
+    fireEvent.change(input, { target: { value: "renovate[bot]" } });
+    const copilot = screen.getByRole("button", {
+      name: "Add GitHub Copilot code review (copilot-pull-request-reviewer[bot])",
+    });
+    await user.click(copilot);
+
+    expect(input).toHaveValue("renovate[bot], copilot-pull-request-reviewer[bot]");
+    expect(copilot).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/integration-settings/github",
+      expect.objectContaining({
+        body: expect.stringContaining(
+          '"allowedReviewBots":["renovate[bot]","copilot-pull-request-reviewer[bot]"]'
         ),
       })
     );

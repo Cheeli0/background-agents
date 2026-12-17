@@ -4,7 +4,7 @@ description: Automatic pull request reviews, @mention actions, PR Feedback Autof
 audience: team-owner
 owner: integrations
 status: published
-lastReviewed: "2026-10-31"
+lastReviewed: "2026-12-17"
 relatedCode:
   - docs/integrations/GITHUB.md
   - packages/shared/src/types/integrations.ts
@@ -192,6 +192,16 @@ A review or PR comment is queued only when all of the following hold:
   Bot-authored feedback is untrusted input. Allow only exact bot identities you trust for the
   repository.
 </Callout>
+
+### Third-party review bot logins
+
+Autofix compares the review author's login exactly, ignoring case, with the entries in **Exact third-party review bots**. Enter the login the GitHub REST API returns as `review.user.login`, including the `[bot]` suffix. The display name shown on GitHub, or in a webhook payload (for example `Copilot`), does not match.
+
+The form lists well-known review bots, including GitHub Copilot code review, CodeRabbit, and Qodo Code Review, with their exact logins and offers a one-click **Add** button for each. For any other bot, read its login from a pull request it has reviewed:
+
+```bash
+gh api repos/OWNER/REPO/pulls/N/reviews --jq '.[].user.login'
+```
 
 ### How a resumed turn looks
 

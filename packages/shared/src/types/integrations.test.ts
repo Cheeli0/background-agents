@@ -5,6 +5,7 @@ import {
   DEFAULT_MODAL_MEMORY_MIB,
   DEFAULT_MODAL_VM_CPU_CORES,
   DEFAULT_MODAL_VM_MEMORY_MIB,
+  GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS,
   INTERNAL_TTYD_PORT,
   INTERNAL_VNC_PORT,
   MAX_BUILD_TIMEOUT_SECONDS,
@@ -696,5 +697,30 @@ describe("matchRoutingRules", () => {
 
   it("returns an empty array when no keyword is present", () => {
     expect(matchRoutingRules("just a normal message", rules)).toEqual([]);
+  });
+});
+
+describe("GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS", () => {
+  it("starts with the REST login for GitHub Copilot code review", () => {
+    expect(GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS[0]).toEqual({
+      name: "GitHub Copilot code review",
+      login: "copilot-pull-request-reviewer[bot]",
+    });
+  });
+
+  it("includes CodeRabbit Code Review", () => {
+    expect(GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS.map((bot) => bot.login)).toEqual(
+      expect.arrayContaining(["coderabbitai[bot]"])
+    );
+  });
+
+  it("lists unique, normalized bot logins that match how Autofix compares them", () => {
+    const logins = GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS.map((bot) => bot.login);
+
+    expect(new Set(logins).size).toBe(logins.length);
+    for (const login of logins) {
+      expect(login).toMatch(/\[bot\]$/);
+      expect(login).toBe(login.trim().toLowerCase());
+    }
   });
 });
