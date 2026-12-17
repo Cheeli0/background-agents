@@ -10,6 +10,7 @@ export * from "./service-auth";
 export * from "./http-body";
 export * from "./admission-settings";
 export * from "./generated-files";
+export * from "./github-app-requirements";
 export * from "./models";
 export * from "./model-providers";
 export * from "./harnesses";

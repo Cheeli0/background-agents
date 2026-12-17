@@ -118,6 +118,14 @@
       "import": "./dist/types/github-identity.js",
       "types": "./dist/types/github-identity.d.ts"
     },
+    "./github-app-requirements": {
+      "import": "./dist/github-app-requirements.js",
+      "types": "./dist/github-app-requirements.d.ts"
+    },
+    "./types/github-app-configuration": {
+      "import": "./dist/types/github-app-configuration.js",
+      "types": "./dist/types/github-app-configuration.d.ts"
+    },
     "./types/github-autofix": {
       "import": "./dist/types/github-autofix.js",
       "types": "./dist/types/github-autofix.d.ts"

@@ -232,7 +232,7 @@ async function importPrivateKeyCached(pem: string): Promise<CryptoKey> {
  * @param privateKey - PEM-encoded private key
  * @returns Signed JWT valid for 10 minutes
  */
-async function generateAppJwt(appId: string, privateKey: string): Promise<string> {
+export async function generateAppJwt(appId: string, privateKey: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
 
   // JWT header

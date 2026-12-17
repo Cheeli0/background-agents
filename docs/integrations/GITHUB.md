@@ -466,6 +466,19 @@ Important limitations:
 
 ## Troubleshooting
 
+### Webhook events never arrive, or Autofix ignores reviews
+
+Run **Check App configuration** under **Settings > Integrations > GitHub**. It compares the App's
+installation with the events and permissions the features you use need, and lists what is missing. A
+missing `pull_request_review` subscription is the usual reason Autofix never sees a review, such as
+one from Copilot, because GitHub then sends no review webhook at all. The check also flags a
+suspended or missing installation, an unset webhook URL, failing recent webhook deliveries, and
+credentials that GitHub rejects.
+
+Autofix **Exact third-party review bots** entries must equal the login GitHub's REST API reports,
+which ends in `[bot]` for an App, for example `copilot-pull-request-reviewer[bot]`, not `copilot`.
+The check warns about entries that cannot match.
+
 ### The bot does not respond to a PR
 
 Check that the GitHub App is installed on the repository and that the GitHub Bot worker is enabled.

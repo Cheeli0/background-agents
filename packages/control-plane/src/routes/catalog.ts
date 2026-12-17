@@ -21,6 +21,7 @@ import { channelBindingRoutes } from "./channel-bindings";
 import { commitSigningRoutes } from "./commit-signing";
 import { environmentSecretsRoutes } from "./environment-secrets";
 import { environmentRoutes } from "./environments";
+import { githubAppConfigurationRoutes } from "./github-app-configuration";
 import { githubReviewerTokenRoutes } from "./github-reviewer-token";
 import { githubReviewSupersessionRoutes } from "./github-review-supersession";
 import { githubRoutingRoutes } from "./github-route";
@@ -99,6 +100,9 @@ export const catalog: readonly RouteModule[] = [
   // Integration settings, then the bot-only classify routes
   integrationSettingsRoutes,
   integrationClassifyRoutes,
+
+  // GitHub App configuration check for the GitHub integration settings page
+  githubAppConfigurationRoutes,
 
   // Deployment-wide commit signing identity
   commitSigningRoutes,

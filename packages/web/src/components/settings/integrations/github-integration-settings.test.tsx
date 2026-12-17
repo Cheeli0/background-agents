@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /// <reference types="@testing-library/jest-dom" />
 
+import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -86,6 +87,16 @@ const { toastSuccess, toastError } = vi.hoisted(() => ({
 
 vi.mock("sonner", () => ({
   toast: { success: toastSuccess, error: toastError },
+}));
+
+// The check reads the App on load; its own tests cover that, and it would count as a fetch here.
+vi.mock("./github-app-configuration-check", () => ({
+  GitHubAppConfigurationCheck: ({ repositoryStatus }: { repositoryStatus?: ReactNode }) => (
+    <>
+      {repositoryStatus}
+      <button type="button">Check App configuration</button>
+    </>
+  ),
 }));
 
 const fetchMock = vi.fn();
@@ -294,6 +305,18 @@ describe("GitHubIntegrationSettings", () => {
 
     expect(screen.getByRole("heading", { name: "GitHub Bot", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Connection", level: 3 })).toBeInTheDocument();
+  });
+
+  it("offers the GitHub App configuration check under the Connection heading", () => {
+    setupSWR({ global: null });
+
+    render(<GitHubIntegrationSettings />);
+
+    expect(screen.queryByRole("heading", { name: "App configuration" })).not.toBeInTheDocument();
+    const connection = screen.getByRole("heading", { name: "Connection", level: 3 }).parentElement!;
+    expect(
+      within(connection).getByRole("button", { name: "Check App configuration" })
+    ).toBeEnabled();
   });
 
   it("saves the selected repository allowlist", async () => {

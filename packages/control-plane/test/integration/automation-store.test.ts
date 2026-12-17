@@ -1040,6 +1040,59 @@ describe("AutomationStore (D1 integration)", () => {
       expect(results).toHaveLength(0);
     });
 
+    it("getGitHubEventUsage lists the event types and commit statuses of enabled GitHub automations", async () => {
+      const store = new AutomationStore(env.DB);
+      const githubEvent = { trigger_type: "github_event" as const };
+      await store.create(
+        makeAutomation({ id: "usage-1", ...githubEvent, event_type: "workflow_run.completed" })
+      );
+      await store.create(
+        makeAutomation({ id: "usage-2", ...githubEvent, event_type: "workflow_run.completed" })
+      );
+      await store.create(
+        makeAutomation({ id: "usage-3", ...githubEvent, event_type: "issues.opened" })
+      );
+      await store.create(
+        makeAutomation({
+          id: "usage-off",
+          ...githubEvent,
+          event_type: "check_suite.completed",
+          enabled: 0,
+        })
+      );
+      await store.create(
+        makeAutomation({
+          id: "usage-deleted",
+          ...githubEvent,
+          event_type: "pull_request.opened",
+          deleted_at: Date.now(),
+        })
+      );
+      await store.create(makeAutomation({ id: "usage-schedule" }));
+
+      const usage = await store.getGitHubEventUsage();
+
+      expect(usage.eventTypes.sort()).toEqual(["issues.opened", "workflow_run.completed"]);
+      expect(usage.commitStatusAutomations).toBe(false);
+    });
+
+    it("getGitHubEventUsage reports an enabled automation that sets a commit status", async () => {
+      const store = new AutomationStore(env.DB);
+      await store.create(
+        makeAutomation({
+          id: "usage-status",
+          trigger_type: "github_event",
+          event_type: "pull_request.opened",
+          commit_status_context: "open-inspect/review",
+        })
+      );
+
+      expect(await store.getGitHubEventUsage()).toEqual({
+        eventTypes: ["pull_request.opened"],
+        commitStatusAutomations: true,
+      });
+    });
+
     it("getActiveRunForKey finds active run by concurrency key", async () => {
       const store = new AutomationStore(env.DB);
       await store.create(makeAutomation({ id: "auto-ck1" }));

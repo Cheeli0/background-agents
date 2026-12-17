@@ -43,6 +43,19 @@ export type {
   GitHubAutofixSessionResponse,
 } from "./github-autofix";
 
+export {
+  GITHUB_APP_PROBLEM_CODES,
+  githubAppConfigurationReportSchema,
+  githubAppEventResultSchema,
+  githubAppPermissionResultSchema,
+  githubAppProblemSchema,
+} from "./github-app-configuration";
+export type {
+  GitHubAppConfigurationReport,
+  GitHubAppProblem,
+  GitHubAppProblemCode,
+} from "./github-app-configuration";
+
 export { clientMessageSchema, clientRequestIdSchema } from "./websocket";
 export type { ClientMessage } from "./websocket";
 

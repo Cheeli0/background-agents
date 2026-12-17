@@ -312,6 +312,14 @@ Setup, rotation, and limitations are covered in [Source control](/configure/sour
     attempt limit if the PR has had many rounds.
 
 </Accordion>
+  <Accordion title="Autofix ignores reviews, or webhooks never arrive">
+    Run **Check App configuration** in Settings › Integrations › GitHub. It compares the
+    App's installation with the events and permissions your enabled features need and lists what is
+    missing. Without the **Pull request reviews** event, GitHub sends no review webhook, so Autofix
+    never sees reviews such as Copilot's. Third-party review bot entries must equal the login
+    GitHub's REST API reports, which ends in `[bot]`, such as `copilot-pull-request-reviewer[bot]`.
+
+</Accordion>
   <Accordion title="The wrong model or instructions were used">
     Repository overrides beat global defaults, and a `!model` or `!reasoning` flag at the start of
     a mention beats both for that session. Changes apply to new GitHub-triggered sessions only.

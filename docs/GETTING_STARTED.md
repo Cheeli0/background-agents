@@ -1221,6 +1221,13 @@ After the GitHub bot worker is deployed, configure the GitHub App for webhook de
    - **Workflow runs** _(required for GitHub workflow-run automations)_
 5. Click **Save changes**
 
+Then open **Settings > Integrations > GitHub** in the web app and run **Check GitHub App
+configuration**. It reads the App and its installation back from GitHub and lists any event or
+permission that is missing, with what stops working without it. Permission changes on an existing
+App only take effect once the installation's owner approves them, so the check also tells you when
+an update is still waiting. The events and permissions it checks are defined in
+`packages/shared/src/github-app-requirements.ts`; the lists in this guide are tested against them.
+
 ### Find Your Bot Username
 
 Your GitHub App's bot username is its slug with `[bot]` appended. You can find it by:

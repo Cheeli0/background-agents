@@ -2176,6 +2176,30 @@ export class AutomationStore {
 
   // --- Event matching queries ---
 
+  /**
+   * What the enabled GitHub-event automations need from the GitHub App: the distinct event types
+   * they trigger on, and whether any reports a commit status.
+   */
+  async getGitHubEventUsage(): Promise<{
+    eventTypes: string[];
+    commitStatusAutomations: boolean;
+  }> {
+    const result = await this.db
+      .prepare(
+        `SELECT DISTINCT event_type,
+                CASE WHEN commit_status_context IS NULL THEN 0 ELSE 1 END AS reports_commit_status
+         FROM automations
+         WHERE trigger_type = 'github_event' AND enabled = 1 AND deleted_at IS NULL
+           AND event_type IS NOT NULL`
+      )
+      .all<{ event_type: string; reports_commit_status: number }>();
+    const rows = result.results || [];
+    return {
+      eventTypes: [...new Set(rows.map((row) => row.event_type))],
+      commitStatusAutomations: rows.some((row) => row.reports_commit_status === 1),
+    };
+  }
+
   async getAutomationsForEvent(
     repoOwner: string,
     repoName: string,

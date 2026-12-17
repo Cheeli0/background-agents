@@ -9,6 +9,7 @@ import type { EnrichedRepository } from "@open-inspect/shared/types/repository-c
 import { useEnabledModels } from "@/hooks/use-enabled-models";
 import { IntegrationSettingsSkeleton } from "./integration-settings-skeleton";
 import { CommitSigningSettings } from "./commit-signing-settings";
+import { GitHubAppConfigurationCheck } from "./github-app-configuration-check";
 import { GlobalSettingsSection } from "./github-global-settings-section";
 import { RepoOverridesSection, type RepoSettingsEntry } from "./github-repo-overrides-section";
 import { IntegrationSettingsSection } from "./integration-settings-section";
@@ -68,16 +69,21 @@ export function GitHubIntegrationSettings() {
         title="Connection"
         description="GitHub App access used for repo discovery and scope."
       >
-        {availableRepos.length > 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Repository access is available. You can limit the bot to selected repositories below.
-          </p>
-        ) : (
-          <p className="text-sm text-warning bg-warning-muted border border-warning/20 px-4 py-3 rounded-sm">
-            GitHub App is not configured or has no accessible repositories. Repository filtering is
-            currently unavailable.
-          </p>
-        )}
+        <GitHubAppConfigurationCheck
+          repositoryStatus={
+            availableRepos.length > 0 ? (
+              <p className="mb-4 text-sm text-muted-foreground">
+                Repository access is available. You can limit the bot to selected repositories
+                below.
+              </p>
+            ) : (
+              <p className="mb-4 text-sm text-warning bg-warning-muted border border-warning/20 px-4 py-3 rounded-sm">
+                GitHub App is not configured or has no accessible repositories. Repository filtering
+                is currently unavailable.
+              </p>
+            )
+          }
+        />
       </IntegrationSettingsSection>
 
       <CommitSigningSettings />
