@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { describeAutomationSchedule } from "@/lib/automation-schedule";
-import { GITHUB_WEBHOOK_EVENT_CATALOG } from "@open-inspect/shared/triggers";
+import { GITHUB_WEBHOOK_EVENT_CATALOG, getGitHubCommand } from "@open-inspect/shared/triggers";
 import type { Automation, AutomationListItem } from "@open-inspect/shared/types/automations";
 import { AutomationStatusBadge } from "@/components/automations/automation-status-badge";
 import { ExecutionActivity } from "@/components/automations/execution-activity";
@@ -52,6 +52,12 @@ function describeTrigger(automation: Automation): string {
   if (automation.triggerType === "schedule") {
     return describeAutomationSchedule(automation);
   }
+
+  const command = getGitHubCommand(
+    automation.eventType,
+    automation.triggerConfig?.conditions ?? []
+  );
+  if (command !== null) return `GitHub command: ${command}`;
 
   const TRIGGER_LABELS: Record<string, string> = {
     sentry: "Sentry alert",

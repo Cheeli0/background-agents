@@ -2,13 +2,13 @@
 
 import { useState } from "react";
 import {
+  GITHUB_COMMAND_MAX_LENGTH,
   dedupeConditionsBySemanticKey,
   githubEventSupportsCommitStatus,
   isGitHubConditionCompatible,
   triggerSources,
   TRIGGER_TYPE_TO_SOURCE,
   type AutomationEventSource,
-  type AutomationTriggerType,
   type TriggerCondition,
 } from "@open-inspect/shared/triggers";
 import {
@@ -28,12 +28,16 @@ import {
 } from "@/components/ui/select";
 import { ChevronDownIcon } from "@/components/ui/icons";
 import { ConditionBuilder } from "./condition-builder";
-import { CONDITION_LABELS } from "./condition-labels";
+import { conditionLabel } from "./condition-labels";
 import { CronPicker } from "./cron-picker";
 import { FieldDescription } from "./automation-form-field";
 import { TriggerTypeSelector } from "./trigger-type-selector";
-import type { AutomationFormMode, AutomationTriggerDraft } from "./automation-form-policy";
-import { transitionAutomationTriggerType } from "./automation-form-policy";
+import type {
+  AutomationFormMode,
+  AutomationTriggerChoice,
+  AutomationTriggerDraft,
+} from "./automation-form-policy";
+import { transitionAutomationTriggerType, triggerChoiceOf } from "./automation-form-policy";
 
 const COMMON_TIMEZONES = [
   "UTC",
@@ -56,11 +60,12 @@ const CONCURRENT_RUN_OPTIONS = Array.from(
   (_, index) => index + 1
 );
 const ALL_TIMEZONES = Intl.supportedValuesOf("timeZone");
-const TRIGGER_LABELS: Record<AutomationTriggerType, string> = {
+const TRIGGER_LABELS: Record<AutomationTriggerChoice, string> = {
   schedule: "Schedule",
   sentry: "Sentry Alert",
   webhook: "Inbound Webhook",
   github_event: "GitHub Event",
+  github_command: "GitHub Command",
   linear_event: "Linear Event",
   slack_event: "Slack Message",
 };
@@ -86,6 +91,7 @@ interface AutomationTriggerFieldsProps {
 
 interface AutomationTriggerConfigurationFieldsProps extends AutomationTriggerFieldsProps {
   eventTypeError: string;
+  githubCommandError: string;
   slackChannelError: string;
   slackBotAllowListError: string;
   conditionErrors: string[];
@@ -96,8 +102,8 @@ export function AutomationTriggerTypeField({
   value,
   onChange,
 }: AutomationTriggerFieldsProps) {
-  const changeTriggerType = (nextType: AutomationTriggerType) => {
-    onChange(transitionAutomationTriggerType(value, nextType));
+  const changeTriggerType = (nextChoice: AutomationTriggerChoice) => {
+    onChange(transitionAutomationTriggerType(value, nextChoice));
   };
 
   return (
@@ -115,7 +121,7 @@ export function AutomationTriggerTypeField({
             connected service sends an event (for example a GitHub webhook or Sentry alert).
           </FieldDescription>
           <TriggerTypeSelector
-            value={value.type}
+            value={triggerChoiceOf(value)}
             onChange={changeTriggerType}
             labelledBy="automation-trigger-type-label"
           />
@@ -123,7 +129,7 @@ export function AutomationTriggerTypeField({
       ) : (
         <>
           <div className="text-sm text-muted-foreground px-3 py-2 border border-border-muted rounded-md bg-muted/30">
-            {TRIGGER_LABELS[value.type]}
+            {TRIGGER_LABELS[triggerChoiceOf(value)]}
             <span className="text-xs ml-2">(cannot be changed)</span>
           </div>
           <FieldDescription>
@@ -141,6 +147,7 @@ export function AutomationTriggerConfigurationFields({
   value,
   onChange,
   eventTypeError,
+  githubCommandError,
   slackChannelError,
   slackBotAllowListError,
   conditionErrors,
@@ -148,7 +155,9 @@ export function AutomationTriggerConfigurationFields({
   const [droppedConditions, setDroppedConditions] = useState<TriggerCondition[]>([]);
   const source = triggerSources.find((candidate) => candidate.triggerType === value.type);
   const eventTypes = source?.eventTypes ?? [];
-  const showEventTypeSelector = Boolean(source?.supportsEventTypes && eventTypes.length > 0);
+  const isGitHubCommand = value.githubCommand !== null;
+  const showEventTypeSelector =
+    !isGitHubCommand && Boolean(source?.supportsEventTypes && eventTypes.length > 0);
   const eventTypePlaceholder = source?.eventTypePlaceholder || "Select event type...";
   const isSchedule = value.type === "schedule";
 
@@ -356,6 +365,35 @@ export function AutomationTriggerConfigurationFields({
         </div>
       )}
 
+      {isGitHubCommand && (
+        <div>
+          <label
+            htmlFor="automation-github-command"
+            className="block text-sm font-medium text-foreground mb-1.5"
+          >
+            Command
+          </label>
+          <Input
+            id="automation-github-command"
+            value={value.githubCommand ?? ""}
+            onChange={(event) => update({ githubCommand: event.target.value })}
+            placeholder="/custom-review"
+            maxLength={GITHUB_COMMAND_MAX_LENGTH}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <FieldDescription>
+            A comment on a pull request or issue in a selected repository starts a run when a line
+            of it begins with this command, such as /custom-review. The first 500 characters of the
+            comment, including anything written after the command, are shown to the agent after your
+            instructions. Commands are case sensitive.
+          </FieldDescription>
+          {githubCommandError && (
+            <p className="mt-1 text-xs text-destructive">{githubCommandError}</p>
+          )}
+        </div>
+      )}
+
       {value.type === "sentry" && mode === "create" && (
         <div>
           <label
@@ -413,6 +451,7 @@ export function AutomationTriggerConfigurationFields({
             onChange={(conditions) => update({ conditions })}
             triggerSource={TRIGGER_TYPE_TO_SOURCE[value.type] as AutomationEventSource}
             eventType={value.eventType || undefined}
+            excludedTypes={isGitHubCommand ? ["text_match"] : undefined}
           />
           <FieldDescription>
             Optional filters on incoming events. When you add conditions, every condition must pass
@@ -422,8 +461,10 @@ export function AutomationTriggerConfigurationFields({
             <FieldDescription>
               <span role="status">
                 Removed{" "}
-                {droppedConditions.map(({ type }) => CONDITION_LABELS[type] || type).join(", ")} —
-                not available for this event type.
+                {droppedConditions
+                  .map(({ type }) => conditionLabel(type, TRIGGER_TYPE_TO_SOURCE[value.type]))
+                  .join(", ")}{" "}
+                — not available for this event type.
               </span>
             </FieldDescription>
           )}
@@ -438,7 +479,7 @@ export function AutomationTriggerConfigurationFields({
         </fieldset>
       )}
 
-      {value.type === "github_event" && (
+      {value.type === "github_event" && !isGitHubCommand && (
         <label className="flex items-center justify-between gap-4">
           <span>
             <span className="block text-sm font-medium text-foreground">

@@ -17,6 +17,7 @@ import {
   MAX_AUTOMATION_LIST_PAGE_SIZE,
   MAX_AUTOMATION_NAME_LENGTH,
   MAX_AUTOMATION_REPOSITORIES,
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES,
   sentryClientSecretSchema,
   type CreateAutomationRequest,
 } from "@open-inspect/shared/types/automations";
@@ -759,12 +760,13 @@ export const TOOLS: ToolDefinition[] = [
               .describe("Branch each run starts from. Defaults to the repository's own default."),
           })
         )
-        .max(MAX_AUTOMATION_REPOSITORIES)
+        .max(MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES)
         .optional()
         .describe(
-          "Repositories to run against. A github_event trigger takes one or more (matching " +
-            "events on any selected repository); a linear_event trigger takes one; fanning out " +
-            "over several targets on a timer requires a schedule trigger."
+          "Repositories to run against. A github_event trigger takes one or more, up to " +
+            `${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES} (matching events on any selected ` +
+            "repository); a linear_event trigger takes one; fanning out over several targets on " +
+            `a timer requires a schedule trigger, up to ${MAX_AUTOMATION_REPOSITORIES}.`
         ),
       environment_ids: z
         .array(z.string().min(1))

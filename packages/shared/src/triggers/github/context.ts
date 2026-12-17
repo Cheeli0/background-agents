@@ -114,6 +114,7 @@ export function buildIssueCommentContextBlock(payload: IssueCommentPayload): str
     "Event: issue_comment.created",
     `Repository: ${repoFullName}`,
     `${itemType} #${issue.number}: ${issueTitle ?? "(no title)"}`,
+    ...(issue.html_url ? [`URL: ${issue.html_url}`] : []),
     `Commenter: ${commenter ?? "unknown"}`,
   ];
 

@@ -7,6 +7,9 @@ type GitHubWebhookEventAction = Extract<EmitterWebhookEventName, `${string}.${st
 
 export const DEFAULT_GITHUB_CONCLUSION = "success" as const;
 
+/** Longest comment body carried on an event for `text_match`; longer comments are truncated. */
+export const GITHUB_COMMENT_TEXT_MAX_LENGTH = 8 * 1024;
+
 const SHARED_GITHUB_CONCLUSIONS = [
   DEFAULT_GITHUB_CONCLUSION,
   "failure",
@@ -84,7 +87,7 @@ export const GITHUB_WEBHOOK_EVENT_CATALOG = [
     displayName: "Issue Comment",
     description: "A comment was added to an issue or PR",
     shortLabel: "comment created",
-    supportedConditions: ["actor"],
+    supportedConditions: ["actor", "text_match", "comment_target"],
   },
   {
     event: "pull_request_review_comment",
@@ -92,7 +95,7 @@ export const GITHUB_WEBHOOK_EVENT_CATALOG = [
     displayName: "Review Comment",
     description: "A review comment was added to a pull request",
     shortLabel: "review comment created",
-    supportedConditions: ["branch", "target_branch", "actor"],
+    supportedConditions: ["branch", "target_branch", "actor", "text_match"],
   },
   {
     event: "check_suite",
@@ -242,6 +245,7 @@ const issueObjectSchema = z.object({
   title: z.string().optional(),
   body: z.string().nullable().optional(),
   user: userSchema.optional(),
+  html_url: z.string().optional(),
   pull_request: z.unknown().optional(),
   labels: labelArraySchema.optional(),
 });

@@ -6,7 +6,11 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import type { ReactNode } from "react";
-import { MAX_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
+import {
+  MAX_AUTOMATION_REPOSITORIES,
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES,
+} from "@open-inspect/shared/types/automations";
+import { buildGitHubCommandCondition } from "@open-inspect/shared/triggers";
 import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import { DEFAULT_MODEL, TEST_MODELS } from "@open-inspect/shared/models";
 import { DEFAULT_HARNESS } from "@open-inspect/shared/harnesses";
@@ -1473,7 +1477,7 @@ describe("repository selection", () => {
 
     expect(
       screen.getByText(
-        `Select one repository, or switch to Select Multiple to match events across up to ${MAX_AUTOMATION_REPOSITORIES} repositories.`
+        `Select one repository, or switch to Select Multiple to match events across up to ${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES} repositories.`
       )
     ).toBeInTheDocument();
     // Placeholder asks for a repository rather than offering "No repository".
@@ -1496,7 +1500,7 @@ describe("repository selection", () => {
     expect(screen.queryByText("No repository")).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        `Select up to ${MAX_AUTOMATION_REPOSITORIES} repositories. Matching events on any selected repository start a run for that repository.`
+        `Select up to ${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES} repositories. Matching events on any selected repository start a run for that repository.`
       )
     ).toBeInTheDocument();
 
@@ -1505,7 +1509,7 @@ describe("repository selection", () => {
     await user.click(screen.getByRole("button", { name: "Done" }));
 
     expect(screen.getByRole("button", { name: "Repository Configuration" })).toHaveTextContent(
-      `2 repositories2/${MAX_AUTOMATION_REPOSITORIES}`
+      `2 repositories2/${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES}`
     );
 
     await user.click(screen.getByRole("button", { name: "Create Automation" }));
@@ -1543,7 +1547,7 @@ describe("repository selection", () => {
     );
 
     expect(screen.getByRole("button", { name: "Repository Configuration" })).toHaveTextContent(
-      `2 repositories2/${MAX_AUTOMATION_REPOSITORIES}`
+      `2 repositories2/${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES}`
     );
 
     openRepositoryPicker();
@@ -1590,7 +1594,7 @@ describe("repository selection", () => {
     fireEvent.click(screen.getByRole("radio", { name: /GitHub Event/ }));
 
     expect(screen.getByRole("button", { name: "Repository Configuration" })).toHaveTextContent(
-      `2 repositories2/${MAX_AUTOMATION_REPOSITORIES}`
+      `2 repositories2/${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES}`
     );
   });
 
@@ -1639,6 +1643,331 @@ describe("repository selection", () => {
       screen.getByText(`${MAX_AUTOMATION_REPOSITORIES}/${MAX_AUTOMATION_REPOSITORIES}`)
     ).toBeInTheDocument();
     expect(screen.getByLabelText(`acme/repo-${MAX_AUTOMATION_REPOSITORIES + 1}`)).toBeDisabled();
+  });
+});
+
+describe("GitHub event repository limit", () => {
+  it("lets a GitHub event watch more repositories than a schedule can fan out across", () => {
+    const count = MAX_AUTOMATION_REPOSITORIES + 3;
+    reposValue = Array.from({ length: count }, (_, index) =>
+      mockRepo(index + 1, "acme", `repo-${index + 1}`)
+    );
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={{
+          name: "Review PRs everywhere",
+          model: TEST_MODELS.reasoning,
+          instructions: "Review incoming PRs.",
+          triggerType: "github_event",
+          eventType: "pull_request.opened",
+        }}
+      />
+    );
+
+    openRepositoryPicker();
+    fireEvent.click(screen.getByRole("button", { name: "Select Multiple" }));
+    for (let index = 1; index <= count; index++) {
+      fireEvent.click(screen.getByLabelText(`acme/repo-${index}`));
+    }
+
+    expect(screen.getByLabelText(`acme/repo-${count}`)).not.toBeDisabled();
+    expect(
+      screen.getByText(`${count}/${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES}`)
+    ).toBeInTheDocument();
+
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0].repositories).toHaveLength(count);
+  });
+});
+
+describe("GitHub comment text condition", () => {
+  const commentAutomation = {
+    name: "Comment watcher",
+    repositories: singleRepository,
+    model: TEST_MODELS.reasoning,
+    instructions: "Handle the comment.",
+    triggerType: "github_event" as const,
+    eventType: "issue_comment.created",
+  };
+
+  it("offers Comment Text on comment events and submits the filter", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={commentAutomation}
+      />
+    );
+
+    fireEvent.click(screen.getByText("Add condition..."));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "Comment Text" })
+    );
+    fireEvent.change(screen.getByPlaceholderText(/Substring to look for/), {
+      target: { value: "/deploy" },
+    });
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      eventType: "issue_comment.created",
+      triggerConfig: {
+        conditions: [{ type: "text_match", operator: "contains", value: { pattern: "/deploy" } }],
+      },
+    });
+  });
+
+  it("blocks submission until the comment text pattern is filled in", () => {
+    render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={{
+          ...commentAutomation,
+          triggerConfig: {
+            conditions: [{ type: "text_match", operator: "contains", value: { pattern: "" } }],
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Create Automation" })).toBeDisabled();
+    expect(screen.getByText("Text match pattern is required")).toBeInTheDocument();
+  });
+
+  it("is not offered for events without a comment", () => {
+    render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={{ ...commentAutomation, eventType: "pull_request.opened" }}
+      />
+    );
+
+    fireEvent.click(screen.getByText("Add condition..."));
+    expect(
+      within(screen.getByRole("listbox")).queryByRole("option", { name: "Comment Text" })
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("github_command automation", () => {
+  const commandBase = {
+    name: "Custom review",
+    repositories: singleRepository,
+    model: TEST_MODELS.reasoning,
+    instructions: "Review the pull request.",
+  };
+
+  it("offers a GitHub Command trigger that fixes the event and asks for a command", () => {
+    render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={commandBase}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Command/ }));
+
+    expect(screen.getByRole("radio", { name: /GitHub Command/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /GitHub Event/ })).not.toBeChecked();
+    expect(screen.getByLabelText("Command")).toHaveValue("");
+    expect(screen.queryByRole("combobox", { name: "Event Type" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Replace the run in progress")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create Automation" })).toBeDisabled();
+  });
+
+  it("submits an issue comment event filtered to the command", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={commandBase}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Command/ }));
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: " /custom-review " } });
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      triggerType: "github_event",
+      eventType: "issue_comment.created",
+      cancelInProgress: false,
+      triggerConfig: {
+        conditions: [
+          buildGitHubCommandCondition("/custom-review"),
+          { type: "comment_target", operator: "eq", value: "pull_request" },
+        ],
+      },
+    });
+  });
+
+  it("limits a new command to pull requests until that condition is removed", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={commandBase}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Command/ }));
+    expect(screen.getByText("Comment on")).toBeInTheDocument();
+    expect(screen.getAllByText("Pull requests only").length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/custom-review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit.mock.calls[0][0].triggerConfig.conditions).toEqual([
+      buildGitHubCommandCondition("/custom-review"),
+    ]);
+  });
+
+  it("keeps other conditions beside the command and does not offer a second text match", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={commandBase}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Command/ }));
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/custom-review" } });
+    fireEvent.click(screen.getByText("Add condition..."));
+    const options = within(screen.getByRole("listbox")).getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual(["Actor"]);
+    fireEvent.click(options[0]);
+    fireEvent.change(screen.getByPlaceholderText("Add actor username..."), {
+      target: { value: "octocat" },
+    });
+    fireEvent.keyDown(screen.getByPlaceholderText("Add actor username..."), { key: "Enter" });
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit.mock.calls[0][0].triggerConfig.conditions).toEqual([
+      buildGitHubCommandCondition("/custom-review"),
+      { type: "comment_target", operator: "eq", value: "pull_request" },
+      { type: "actor", operator: "include", value: ["octocat"] },
+    ]);
+  });
+
+  it.each(["custom-review", "/two words", "/"])("rejects the command %j", (command) => {
+    render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={commandBase}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Command/ }));
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: command } });
+
+    expect(screen.getByText(/Command must start with \//)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create Automation" })).toBeDisabled();
+  });
+
+  it("opens a stored command automation as a GitHub Command and saves it unchanged", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="edit"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={{
+          ...commandBase,
+          triggerType: "github_event",
+          eventType: "issue_comment.created",
+          triggerConfig: {
+            conditions: [
+              buildGitHubCommandCondition("/custom-review"),
+              { type: "actor", operator: "exclude", value: ["dependabot[bot]"] },
+            ],
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByText("GitHub Command")).toBeInTheDocument();
+    expect(screen.getByLabelText("Command")).toHaveValue("/custom-review");
+    expect(screen.queryByRole("combobox", { name: "Event Type" })).not.toBeInTheDocument();
+
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      eventType: "issue_comment.created",
+      triggerConfig: {
+        conditions: [
+          buildGitHubCommandCondition("/custom-review"),
+          { type: "actor", operator: "exclude", value: ["dependabot[bot]"] },
+        ],
+      },
+    });
+  });
+
+  it("opens a comment text match that is not a command as a plain GitHub Event", () => {
+    render(
+      <AutomationForm
+        mode="edit"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={{
+          ...commandBase,
+          triggerType: "github_event",
+          eventType: "issue_comment.created",
+          triggerConfig: {
+            conditions: [
+              { type: "text_match", operator: "contains", value: { pattern: "/custom-review" } },
+            ],
+          },
+        }}
+      />
+    );
+
+    expect(screen.queryByLabelText("Command")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Event Type" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Substring to look for/)).toHaveValue("/custom-review");
+  });
+
+  it("returns to an ordinary GitHub Event without the command", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={commandBase}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Command/ }));
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/custom-review" } });
+    fireEvent.click(screen.getByRole("radio", { name: /GitHub Event/ }));
+
+    expect(screen.queryByLabelText("Command")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Event Type" })).toBeInTheDocument();
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0].triggerConfig).toEqual({ conditions: [] });
   });
 });
 

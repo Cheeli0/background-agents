@@ -107,8 +107,10 @@ Requiring 2+ existed to keep two pipelines apart; that fork no longer exists.
 
 ### Which trigger types support multiple repositories?
 
-Answer: schedule and manual "Trigger Now" only, in v1. Event triggers (GitHub, Linear, Sentry,
-webhook, Slack) stay at 0 or 1 repository.
+Answer: schedule and manual "Trigger Now" fan out. A GitHub event trigger may also select many
+repositories (up to `MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES`), but that list only filters which
+repository's events are admitted — each event still runs one child. Linear events require exactly
+one repository. Other event triggers (Sentry, webhook, Slack) stay at 0 or 1 repository.
 
 Reasoning: this is a product scope cut, not an implementation limit — nothing in the unified
 pipeline prevents an event invocation from having N children. What is undefined is the product

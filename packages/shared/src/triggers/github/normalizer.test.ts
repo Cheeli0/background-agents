@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { normalizeGitHubEvent } from "./normalizer";
 import {
+  GITHUB_COMMENT_TEXT_MAX_LENGTH,
   GITHUB_WEBHOOK_EVENT_CATALOG,
   checkSuiteEventSchema,
   issueCommentEventSchema,
@@ -146,6 +147,60 @@ describe("normalizeGitHubEvent", () => {
       expect(event!.contextBlock).toContain("issue_comment.created");
       expect(event!.meta).toMatchObject({ commentId: 9001, issueNumber: 10 });
     });
+
+    it("tells a comment on an issue from a comment on a pull request", () => {
+      expect(normalizeGitHubEvent("issue_comment", issueCommentPayload)!.commentTarget).toBe(
+        "issue"
+      );
+      expect(
+        normalizeGitHubEvent("issue_comment", {
+          ...issueCommentPayload,
+          issue: {
+            ...issueCommentPayload.issue,
+            pull_request: { url: "https://api.github.com/x" },
+          },
+        })!.commentTarget
+      ).toBe("pull_request");
+    });
+
+    it("carries the comment text for text matching", () => {
+      const event = normalizeGitHubEvent("issue_comment", issueCommentPayload);
+
+      expect(event!.commentBody).toBe("This is a helpful comment.");
+    });
+
+    it("truncates the comment text at GITHUB_COMMENT_TEXT_MAX_LENGTH", () => {
+      const event = normalizeGitHubEvent("issue_comment", {
+        ...issueCommentPayload,
+        comment: {
+          ...issueCommentPayload.comment,
+          body: "x".repeat(GITHUB_COMMENT_TEXT_MAX_LENGTH + 500),
+        },
+      });
+
+      expect(event!.commentBody).toHaveLength(GITHUB_COMMENT_TEXT_MAX_LENGTH);
+    });
+
+    it("leaves the comment text absent when the payload has no body", () => {
+      const { body: _body, ...comment } = issueCommentPayload.comment;
+      const event = normalizeGitHubEvent("issue_comment", { ...issueCommentPayload, comment });
+
+      expect(event!.commentBody).toBeUndefined();
+    });
+
+    it("includes the issue or pull request URL in the context", () => {
+      const event = normalizeGitHubEvent("issue_comment", {
+        ...issueCommentPayload,
+        issue: {
+          ...issueCommentPayload.issue,
+          html_url: "https://github.com/acme-org/my-app/pull/10",
+          pull_request: { url: "https://api.github.com/repos/acme-org/my-app/pulls/10" },
+        },
+      });
+
+      expect(event!.contextBlock).toContain("PR #10: Bug report");
+      expect(event!.contextBlock).toContain("URL: https://github.com/acme-org/my-app/pull/10");
+    });
   });
 
   describe("pull_request_review_comment.created", () => {
@@ -161,6 +216,8 @@ describe("normalizeGitHubEvent", () => {
       expect(event!.targetBranch).toBe("main");
       expect(event!.actor).toBe("dev-user");
       expect(event!.contextBlock).toContain("pull_request_review_comment.created");
+      expect(event!.commentBody).toBe("Please fix this line.");
+      expect(event!.commentTarget).toBe("pull_request");
       expect(event!.meta).toMatchObject({
         commentId: 5555,
         prNumber: 42,
@@ -722,6 +779,8 @@ const CONDITION_SOURCE_FIELD = {
   conclusion: "conclusion",
   workflow_name: "workflowName",
   draft: "pullRequest",
+  text_match: "commentBody",
+  comment_target: "commentTarget",
 } as const satisfies Record<string, keyof GitHubAutomationEvent>;
 
 const RAW_EVENT_SCHEMAS = {

@@ -308,7 +308,13 @@ export async function resolveEnvironmentSelection(
 }
 
 /**
- * Resolve every requested repository through the SCM provider concurrently.
+ * Repositories resolved through the SCM provider at once. A GitHub event automation may
+ * watch hundreds, so resolution proceeds in groups rather than all at the same time.
+ */
+const REPOSITORY_RESOLUTION_CONCURRENCY = 10;
+
+/**
+ * Resolve every requested repository through the SCM provider, a bounded group at a time.
  * The first failure IN INPUT ORDER wins. A repo change always takes the body
  * branch or the freshly resolved default — never a previous row's branch.
  */
@@ -327,15 +333,20 @@ export async function resolveRepositorySelection(
   });
   if (targetAuthorizationError) return targetAuthorizationError;
 
-  const settled = await Promise.allSettled(
-    repositories.map((repository) =>
-      resolveRepoOrError(env, repository.repoOwner, repository.repoName, ctx, logger)
-    )
-  );
-  const resolved = settled.map((result) => {
-    if (result.status === "rejected") throw result.reason;
-    return result.value;
-  });
+  const resolved: Awaited<ReturnType<typeof resolveRepoOrError>>[] = [];
+  for (let start = 0; start < repositories.length; start += REPOSITORY_RESOLUTION_CONCURRENCY) {
+    const settled = await Promise.allSettled(
+      repositories
+        .slice(start, start + REPOSITORY_RESOLUTION_CONCURRENCY)
+        .map((repository) =>
+          resolveRepoOrError(env, repository.repoOwner, repository.repoName, ctx, logger)
+        )
+    );
+    for (const result of settled) {
+      if (result.status === "rejected") throw result.reason;
+      resolved.push(result.value);
+    }
+  }
 
   const inserts = repositories.map((repository, index) => {
     const access = resolved[index];

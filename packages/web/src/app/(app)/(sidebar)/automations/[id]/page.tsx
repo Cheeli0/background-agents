@@ -3,7 +3,11 @@
 import { useState, use } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MAX_AUTOMATION_INVOCATION_LIST_LIMIT } from "@open-inspect/shared/types/automations";
+import { getGitHubCommand } from "@open-inspect/shared/triggers";
+import {
+  MAX_AUTOMATION_INVOCATION_LIST_LIMIT,
+  type Automation,
+} from "@open-inspect/shared/types/automations";
 import { describeAutomationSchedule } from "@/lib/automation-schedule";
 import { getReasoningConfig } from "@open-inspect/shared/models";
 import { CollapsedSidebarControls, useSidebarContext } from "@/components/sidebar-layout";
@@ -30,6 +34,21 @@ import { useAutomationScope } from "@/hooks/use-automation-scope";
 import { useCanCreateAutomation } from "@/hooks/use-can-create-automation";
 
 const HISTORY_PAGE_SIZE = 20;
+
+const TRIGGER_LABELS: Partial<Record<Automation["triggerType"], string>> = {
+  sentry: "Sentry Alert",
+  webhook: "Inbound Webhook",
+  github_event: "GitHub Event",
+  linear_event: "Linear Event",
+  slack_event: "Slack Message",
+};
+
+function describeTrigger(automation: Automation): string {
+  if (getGitHubCommand(automation.eventType, automation.triggerConfig?.conditions ?? []) !== null) {
+    return "GitHub Command";
+  }
+  return TRIGGER_LABELS[automation.triggerType] ?? automation.triggerType;
+}
 
 export default function AutomationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -236,13 +255,7 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
                 <dd className="text-foreground">
                   {automation.triggerType === "schedule"
                     ? describeAutomationSchedule(automation)
-                    : {
-                        sentry: "Sentry Alert",
-                        webhook: "Inbound Webhook",
-                        github_event: "GitHub Event",
-                        linear_event: "Linear Event",
-                        slack_event: "Slack Message",
-                      }[automation.triggerType] || automation.triggerType}
+                    : describeTrigger(automation)}
                   {automation.eventType && (
                     <span className="text-muted-foreground ml-1">({automation.eventType})</span>
                   )}
@@ -272,7 +285,10 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
               )}
               {automation.triggerConfig?.conditions &&
                 automation.triggerConfig.conditions.length > 0 && (
-                  <ConditionSummary conditions={automation.triggerConfig.conditions} />
+                  <ConditionSummary
+                    conditions={automation.triggerConfig.conditions}
+                    eventType={automation.eventType}
+                  />
                 )}
               {automation.triggerType === "slack_event" && (
                 <div>

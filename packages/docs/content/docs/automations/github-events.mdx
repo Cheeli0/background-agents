@@ -1,16 +1,18 @@
 ---
 title: GitHub event triggers
-description: Start a session when a pull request, issue, comment, check suite, or workflow run event arrives for one or more selected repositories, filtered by conditions.
+description: Start a session when a pull request, issue, comment, check suite, or workflow run event arrives for one or more selected repositories, or when a comment starts with a slash command, filtered by conditions.
 audience: team-owner
 owner: control-plane
 status: published
-lastReviewed: "2026-10-31"
+lastReviewed: "2026-12-16"
 relatedCode:
   - docs/AUTOMATIONS.md
   - docs/integrations/GITHUB.md
   - packages/shared/src/triggers/github/webhook-types.ts
   - packages/shared/src/triggers/github/context.ts
   - packages/shared/src/triggers/github/normalizer.ts
+  - packages/shared/src/triggers/github/command.ts
+  - packages/shared/src/triggers/text-match.ts
   - packages/shared/src/triggers/registry.ts
   - packages/web/src/components/automations/condition-labels.ts
   - packages/web/src/components/automations/condition-builder.tsx
@@ -59,7 +61,7 @@ The runtime default for `TEAMS_ENFORCEMENT` remains `shadow`, not `on`. These au
 
 ## Repositories and event type
 
-Under **Repository Configuration**, select one repository or switch to **Select Multiple** to choose up to 10 repositories. With none selected, the form rejects creation ("GitHub event triggers require at least one repository"). Environments cannot be targeted ("Repository-scoped triggers cannot target environments"). When an event arrives for any selected repository, the automation runs a single session on that event's repository; deduplication and concurrency scopes are kept per repository so identical PR or issue numbers in different repositories never collide.
+Under **Repository Configuration**, select one repository or switch to **Select Multiple** to choose up to 250 repositories. The list only filters which repositories' events can start a run, so unlike a scheduled fan-out it is not held to 10. With none selected, the form rejects creation ("GitHub event triggers require at least one repository"). Environments cannot be targeted ("Repository-scoped triggers cannot target environments"). When an event arrives for any selected repository, the automation runs a single session on that event's repository; deduplication and concurrency scopes are kept per repository so identical PR or issue numbers in different repositories never collide.
 
 Under **Event Type**, choose one of:
 
@@ -69,8 +71,8 @@ Under **Event Type**, choose one of:
 | PR Updated             | New commits were pushed to a pull request        | Head branch, Target branch, Label, Actor, Draft |
 | PR Ready for Review    | A draft pull request was marked ready for review | Head branch, Target branch, Label, Actor        |
 | PR Closed              | A pull request was closed or merged              | Head branch, Target branch, Label, Actor        |
-| Issue Comment          | A comment was added to an issue or PR            | Actor                                           |
-| Review Comment         | A review comment was added to a pull request     | Head branch, Target branch, Actor               |
+| Issue Comment          | A comment was added to an issue or PR            | Actor, Comment Text, Comment on                 |
+| Review Comment         | A review comment was added to a pull request     | Head branch, Target branch, Actor, Comment Text |
 | Check Suite Completed  | A CI check suite finished running                | Head branch, Actor, Conclusion                  |
 | Workflow Run Completed | A GitHub Actions workflow run finished           | Head branch, Actor, Conclusion, Workflow Name   |
 | Issue Opened           | A new issue was opened                           | Label, Actor                                    |
@@ -91,10 +93,22 @@ Conditions are optional. When you add any, every condition must pass before a ru
 | Conclusion    | Equals the chosen value.                                                                                                                           |
 | Workflow Name | Equals the workflow name exactly, for example `CI`.                                                                                                |
 | Draft         | **Not draft** skips draft pull requests, **Draft only** skips the rest.                                                                            |
+| Comment on    | **Pull requests only** or **Issues only** (Issue Comment only). GitHub sends one Issue Comment event for conversation comments on both.            |
+| Comment Text  | The comment text matches (Issue Comment and Review Comment only). Modes: **contains**, **exact**, or **regex**; see [Comment Text](#comment-text). |
 
 Every list-type condition needs at least one entry; an empty one blocks saving.
 
 A pull request that an automation run's own prompt opened is authored by the GitHub App, so its **PR Opened** event has the App bot login (for example `my-app[bot]`) as actor. An **Actor** condition that names the automation's executor does not match that event.
+
+### Comment Text
+
+**Comment Text** checks what a comment says, so an Issue Comment or Review Comment automation can react to a keyword instead of every comment. It has the same modes as the Slack [Message Text](/automations/slack-messages) condition:
+
+- **contains** matches a substring, for example `/deploy`.
+- **exact** matches the whole comment.
+- **regex** matches a regular expression, for example `^/deploy\s+(staging|prod)\b`. Patterns are limited to 200 characters and the `i` and `m` flags; an invalid pattern is rejected on save.
+
+A **Case-insensitive** checkbox sets the `i` flag. Only the first 8,192 characters of a comment are matched. A comment with no text never matches.
 
 ### Draft pull requests
 
@@ -117,6 +131,20 @@ The agent's context block includes the workflow name, conclusion, and run id, pl
 
 **Conclusion** offers the same values as workflow runs plus `startup_failure`. Existing automations created with the older **Check Conclusion** condition keep working; new automations use **Conclusion**. The context block includes the conclusion, branch, short commit SHA, and the numbers of any pull requests attached to the suite.
 
+## GitHub Command
+
+Choose **GitHub Command** as the **Trigger Type** to let people start a session from a comment, for example `/custom-review` on a pull request. It is a GitHub Event automation with the event and filter filled in, so everything on this page applies to it: repositories, team ownership, grants, concurrency, and conditions.
+
+Enter the **Command**: a slash followed by a letter or number, then any of letters, numbers, `-` `_` `.` `:`, up to 64 characters, with no spaces. A comment starts a run when a line of it begins with the command followed by whitespace or the end of the line, so `/custom-review please focus on auth` matches, while `please run /custom-review` and `/custom-reviewer` do not. Commands are case sensitive.
+
+- The event is **Issue Comment**, which GitHub sends for conversation comments on both pull requests and issues. A new command starts with a **Comment on** condition set to **Pull requests only**, so a comment on an issue starts nothing. Remove it, or set it to **Issues only**, to change that; without it, tell the agent in the instructions what to do when there is no pull request.
+- The first 500 characters of the comment, including text after the command, are in the event context shown after your instructions (the agent is told when it was truncated), along with the pull request or issue URL. Treat it as untrusted input; the agent is told not to follow instructions in it.
+- Your **Instructions** are the custom prompt. The **Review on command** [template](/automations/templates) starts from a review prompt that checks out the pull request with the GitHub CLI.
+- Add an **Actor** condition to limit who may run the command. Without one, anyone who can comment on a selected repository can start a run, which spends the automation's budget.
+- The comment alone triggers the run; your own **Instructions** choose what happens. Each comment is its own concurrency scope, so two commands on one pull request run side by side.
+
+Open an existing automation to see its command. The command is stored as a **Comment Text** regex condition on an Issue Comment event, so an API client can create the same automation with `triggerType: "github_event"`, `eventType: "issue_comment.created"`, and that condition. The form opens any automation whose condition has exactly the shape the form writes as a GitHub Command, and any other Comment Text filter as an ordinary GitHub Event.
+
 ## What the agent receives
 
 The session prompt is your instructions, then a context block wrapped in a `user_context` tag, then a guardrail line telling the agent the block is untrusted. The block always names the event and repository, then event-specific facts:
@@ -125,7 +153,7 @@ The session prompt is your instructions, then a context block wrapped in a `user
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Pull request events    | PR number and title, author, head and base branch, merged or closed status, labels, and the first 500 characters of the description |
 | Issue events           | Issue number and title, author, labels, and the first 500 characters of the body                                                    |
-| Issue Comment          | Issue or PR number and title, commenter, and the first 500 characters of the comment                                                |
+| Issue Comment          | Issue or PR number, title and URL, commenter, and the first 500 characters of the comment                                           |
 | Review Comment         | PR number and title, reviewer, file path, the first 500 characters of the comment, and up to 1,000 characters of the diff hunk      |
 | Check Suite Completed  | Conclusion, branch, commit, attached pull requests                                                                                  |
 | Workflow Run Completed | Workflow name, run id, conclusion, workflow file, branch, commit, run URL                                                           |
@@ -172,6 +200,7 @@ A second event that lands in an active concurrency scope is skipped rather than 
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Events never start a run                              | The GitHub App is not subscribed to the event, lacks the permission, or the webhook worker is not deployed | Ask an operator to complete the GitHub bot setup; see [GitHub integration](/integrations/github) |
 | The form will not save                                | No event type selected, or a list condition is empty                                                       | Select an **Event Type**; give every condition at least one value                                |
+| A command comment starts no run                       | The command is not at the start of a line, differs in case, or the comment is on a repository not selected | Put the command first on its own line, match its case, and check the automation's repositories   |
 | A condition disappeared after changing the event type | The new event type cannot answer it                                                                        | Expected; the form lists what was removed                                                        |
 | Workflow runs fire on success and failure             | No **Conclusion** condition                                                                                | Add **Conclusion** set to `failure`                                                              |
 | A rerun did not fire                                  | It was a redelivery of the same attempt, or the run's concurrency scope was still active                   | Rerun the workflow so GitHub sends a new attempt                                                 |

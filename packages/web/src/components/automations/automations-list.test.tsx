@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import type { ComponentProps } from "react";
+import { buildGitHubCommandCondition } from "@open-inspect/shared/triggers";
 import type { AutomationListItem } from "@open-inspect/shared/types/automations";
 import { AutomationsList } from "./automations-list";
 import { TEST_MODELS } from "@open-inspect/shared/models";
@@ -68,6 +69,51 @@ function makeAutomation(overrides: Partial<AutomationListItem> = {}): Automation
     ...overrides,
   };
 }
+
+describe("AutomationsList trigger description", () => {
+  const renderList = (automation: AutomationListItem) =>
+    render(
+      <AutomationsList
+        canCreate
+        automations={[automation]}
+        emptyState={{ kind: "no-automations" }}
+        onPause={noop}
+        onResume={noop}
+        onTrigger={noop}
+        onDelete={noop}
+      />
+    );
+
+  it("names the command of a GitHub command automation", () => {
+    renderList(
+      makeAutomation({
+        triggerType: "github_event",
+        scheduleCron: null,
+        eventType: "issue_comment.created",
+        triggerConfig: { conditions: [buildGitHubCommandCondition("/custom-review")] },
+      })
+    );
+
+    expect(screen.getAllByText("GitHub command: /custom-review").length).toBeGreaterThan(0);
+  });
+
+  it("describes other issue comment automations by their event", () => {
+    renderList(
+      makeAutomation({
+        triggerType: "github_event",
+        scheduleCron: null,
+        eventType: "issue_comment.created",
+        triggerConfig: {
+          conditions: [
+            { type: "text_match", operator: "contains", value: { pattern: "/custom-review" } },
+          ],
+        },
+      })
+    );
+
+    expect(screen.getAllByText("GitHub event: comment created").length).toBeGreaterThan(0);
+  });
+});
 
 describe("AutomationsList navigation", () => {
   it.each([

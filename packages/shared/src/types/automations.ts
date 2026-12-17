@@ -7,7 +7,7 @@ import {
 } from "../triggers/types";
 import {
   MAX_TARGET_REPOSITORIES,
-  repositoriesInputSchema,
+  createRepositoriesInputSchema,
   repositoryInputSchema,
 } from "./repositories";
 import type { AnalyticsDays } from "./analytics";
@@ -47,6 +47,21 @@ export type AutomationInvocationStatus = z.infer<typeof automationInvocationStat
 
 /** Maximum repositories an automation can fan out across per invocation. */
 export const MAX_AUTOMATION_REPOSITORIES = MAX_TARGET_REPOSITORIES;
+
+/**
+ * Maximum repositories a GitHub event automation can watch. A watch list is only a filter on
+ * incoming events — nothing fans out across it — so it is far wider than the fan-out cap. It is
+ * still bounded because saving an automation resolves and authorizes every listed repository
+ * within one request.
+ */
+export const MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES = 250;
+
+/** Most repositories a trigger type's automation may select. */
+export function getAutomationRepositoryLimit(triggerType: AutomationTriggerType): number {
+  return triggerType === "github_event"
+    ? MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES
+    : MAX_AUTOMATION_REPOSITORIES;
+}
 
 /** Maximum length of an automation's instruction prompt. */
 export const MAX_AUTOMATION_INSTRUCTIONS_LENGTH = 15_000;
@@ -129,9 +144,10 @@ export const AUTOMATION_RUN_SUPERSEDED_SKIP_REASON = "superseded";
  * Validate target-count rules shared by automation clients and the API.
  * Repository-scoped triggers require repositories and cannot target
  * environments: `github_event` accepts one or more repositories (matching
- * incoming events on any selected repository), while `linear_event` binds to
+ * incoming events on any selected repository, up to the much larger
+ * MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES), while `linear_event` binds to
  * exactly one. Multi-target fan-out across repositories and environments is
- * schedule-only; all target kinds share one cap.
+ * schedule-only; its target kinds share one cap.
  */
 export function validateAutomationTargetCounts(
   triggerType: AutomationTriggerType,
@@ -156,10 +172,11 @@ export function validateAutomationTargetCounts(
       ? "Multi-target selections require a schedule trigger"
       : "Multi-repository selections require a schedule or GitHub event trigger";
   }
-  if (repositoryCount + environmentCount > MAX_AUTOMATION_REPOSITORIES) {
+  const limit = getAutomationRepositoryLimit(triggerType);
+  if (repositoryCount + environmentCount > limit) {
     return triggerType === "github_event"
-      ? `At most ${MAX_AUTOMATION_REPOSITORIES} repositories`
-      : `At most ${MAX_AUTOMATION_REPOSITORIES} repositories and environments combined`;
+      ? `At most ${limit} repositories`
+      : `At most ${limit} repositories and environments combined`;
   }
   return null;
 }
@@ -199,7 +216,13 @@ export function toRepositoryRef(
 // list contracts above); existing automation imports keep working.
 export const automationRepositoryInputSchema = repositoryInputSchema;
 export type AutomationRepositoryInput = RepositoryInput;
-export const automationRepositoriesInputSchema = repositoriesInputSchema;
+/**
+ * Bounded by the widest per-trigger limit; `validateAutomationTargetCounts` applies the
+ * trigger's own limit once the trigger type is known.
+ */
+export const automationRepositoriesInputSchema = createRepositoriesInputSchema(
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES
+);
 
 const automationSchema = z.object({
   id: z.string(),
@@ -331,7 +354,7 @@ export const createAutomationRequestSchema = z.object({
   eventType: z.string().optional(),
   triggerConfig: triggerConfigSchema.optional(),
   sentryClientSecret: sentryClientSecretSchema.optional(),
-  /** Repositories to run against (0..MAX_AUTOMATION_REPOSITORIES). */
+  /** Repositories to run against, within the trigger type's limit (getAutomationRepositoryLimit). */
   repositories: automationRepositoriesInputSchema.optional(),
   /** Environments to fan out over, one workspace session each (design §13.3). */
   environmentIds: automationEnvironmentIdsSchema.optional(),

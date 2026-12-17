@@ -9,6 +9,7 @@ import {
   MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH,
   MAX_AUTOMATION_RETRIES,
   MAX_AUTOMATION_SANDBOX_TIMEOUT_MS,
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES,
   MIN_AUTOMATION_SANDBOX_TIMEOUT_MS,
   updateAutomationRequestSchema,
 } from "./automations";
@@ -458,7 +459,23 @@ describe("validateAutomationTargetCounts", () => {
     expect(validateAutomationTargetCounts("github_event", 1, 0)).toBeNull();
     expect(validateAutomationTargetCounts("github_event", 2, 0)).toBeNull();
     expect(validateAutomationTargetCounts("github_event", 10, 0)).toBeNull();
-    expect(validateAutomationTargetCounts("github_event", 11, 0)).toBe("At most 10 repositories");
+  });
+
+  it("lets a GitHub event watch far more repositories than a schedule fans out across", () => {
+    expect(validateAutomationTargetCounts("github_event", 11, 0)).toBeNull();
+    expect(
+      validateAutomationTargetCounts("github_event", MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES, 0)
+    ).toBeNull();
+    expect(
+      validateAutomationTargetCounts(
+        "github_event",
+        MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES + 1,
+        0
+      )
+    ).toBe(`At most ${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES} repositories`);
+    expect(validateAutomationTargetCounts("schedule", 11, 0)).toBe(
+      "At most 10 repositories and environments combined"
+    );
   });
 
   it("keeps linear_event bound to exactly one repository", () => {

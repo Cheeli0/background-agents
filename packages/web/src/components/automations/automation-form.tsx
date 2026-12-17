@@ -22,7 +22,10 @@ import {
 } from "@/components/model-provider-connection-notice";
 import { sameProviderSelections } from "@/lib/provider-selection";
 import { SUBSCRIPTION_PROVIDER_IDS } from "@open-inspect/shared/types/provider-accounts";
-import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
+import {
+  MAX_AUTOMATION_NAME_LENGTH,
+  getAutomationRepositoryLimit,
+} from "@open-inspect/shared/types/automations";
 import { useProviderAccounts } from "@/hooks/use-provider-accounts";
 import { useModelProviders } from "@/hooks/use-model-providers";
 import { apiKeyStatusFor } from "@/lib/provider-credentials";
@@ -46,6 +49,7 @@ import {
   automationOwnerSelectable,
   requiresRepositoryContext,
   supportsMultipleTargets,
+  triggerChoiceOf,
   withoutOwnerBoundConditions,
   type AutomationAgentDraft,
   type AutomationFormValues,
@@ -102,6 +106,7 @@ export function AutomationForm({
     initialEnvironmentIds: initialValues?.environmentIds ?? [],
     multiRepoAllowed,
     repositoryRequired,
+    maxTargets: getAutomationRepositoryLimit(trigger.type),
     repos,
   });
   const { selectedEnvironmentIds, buildRepositoriesPayload } = targets;
@@ -241,6 +246,10 @@ export function AutomationForm({
     !formEvaluation.valid && formEvaluation.reason === "event-type-required"
       ? "Event type is required."
       : "";
+  const githubCommandError =
+    !formEvaluation.valid && formEvaluation.reason === "invalid-github-command"
+      ? formEvaluation.commandError
+      : "";
   const slackChannelError =
     !formEvaluation.valid && formEvaluation.reason === "slack-channel-required"
       ? "Slack triggers require at least one Slack Channel condition."
@@ -340,11 +349,12 @@ export function AutomationForm({
       </fieldset>
 
       <AutomationTriggerConfigurationFields
-        key={trigger.type}
+        key={triggerChoiceOf(trigger)}
         mode={mode}
         value={trigger}
         onChange={setTrigger}
         eventTypeError={eventTypeError}
+        githubCommandError={githubCommandError}
         slackChannelError={slackChannelError}
         slackBotAllowListError={slackBotAllowListError}
         conditionErrors={conditionErrors}
@@ -353,6 +363,7 @@ export function AutomationForm({
       <AutomationInstructionsField
         value={instructions}
         triggerType={trigger.type}
+        githubCommand={trigger.githubCommand !== null}
         onChange={setInstructions}
       />
 

@@ -2,7 +2,6 @@
 
 import { useCallback, useMemo, useEffect, useState } from "react";
 import { parseRepositoryFullName } from "@open-inspect/shared/types/repositories";
-import { MAX_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
 import type { AutomationRepositoryInput } from "@open-inspect/shared/types/automations";
 import {
   type AutomationSessionTarget,
@@ -31,6 +30,8 @@ export interface UseAutomationTargetsOptions {
    * repo-less ("No repository") workspace option.
    */
   repositoryRequired: boolean;
+  /** Most targets a multi-selection may hold; set by the trigger type. */
+  maxTargets: number;
   repos: Array<{ fullName: string; defaultBranch: string }>;
 }
 
@@ -40,6 +41,8 @@ export interface UseAutomationTargetsResult {
   /** Environment ids of the selection, in target order. */
   selectedEnvironmentIds: string[];
   targetCount: number;
+  /** Most targets a multi-selection may hold. */
+  maxTargets: number;
   /** Whether the selection is exactly one repository (the branch-pickable shape). */
   usesSingleRepository: boolean;
   /** Structured identity of the sole selected repository, for the branch fetch. */
@@ -77,6 +80,7 @@ export function useAutomationTargets(
     initialEnvironmentIds,
     multiRepoAllowed,
     repositoryRequired,
+    maxTargets,
     repos,
   } = options;
 
@@ -150,10 +154,10 @@ export function useAutomationTargets(
         commitTargets([target]);
         return;
       }
-      const nextTargets = toggleTarget(selectedTargets, target, MAX_AUTOMATION_REPOSITORIES);
+      const nextTargets = toggleTarget(selectedTargets, target, maxTargets);
       if (nextTargets) commitTargets(nextTargets);
     },
-    [commitTargets, multipleSelectionEnabled, selectedTargets]
+    [commitTargets, maxTargets, multipleSelectionEnabled, selectedTargets]
   );
 
   const toggleEnvironment = useCallback(
@@ -163,10 +167,10 @@ export function useAutomationTargets(
         commitTargets([target]);
         return;
       }
-      const nextTargets = toggleTarget(selectedTargets, target, MAX_AUTOMATION_REPOSITORIES);
+      const nextTargets = toggleTarget(selectedTargets, target, maxTargets);
       if (nextTargets) commitTargets(nextTargets);
     },
-    [commitTargets, multipleSelectionEnabled, selectedTargets]
+    [commitTargets, maxTargets, multipleSelectionEnabled, selectedTargets]
   );
 
   const clearTargets = useCallback(() => {
@@ -203,6 +207,7 @@ export function useAutomationTargets(
     selectedRepoNames,
     selectedEnvironmentIds,
     targetCount,
+    maxTargets,
     usesSingleRepository,
     selectedRepository,
     multipleSelectionEnabled,

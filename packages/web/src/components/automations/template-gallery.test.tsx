@@ -56,6 +56,19 @@ describe("TemplateGallery", () => {
     );
   });
 
+  it("presents the review-on-command template as a GitHub command", () => {
+    render(<TemplateGallery />);
+    const card = screen
+      .getByRole("heading", { name: "Review on command" })
+      .closest("[data-template-id]");
+
+    expect(within(card as HTMLElement).getByText(/Trigger: GitHub command/)).toBeInTheDocument();
+    expect(within(card as HTMLElement).getByRole("link", { name: /add/i })).toHaveAttribute(
+      "href",
+      "/automations/new?template=review-on-command"
+    );
+  });
+
   it("shows a setup note for templates that need extra setup", () => {
     render(<TemplateGallery />);
     fireEvent.click(screen.getByTestId("category-security"));

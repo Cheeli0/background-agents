@@ -1,6 +1,9 @@
 import { TEST_MODELS } from "@open-inspect/shared/models";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { GitHubAutomationEvent } from "@open-inspect/shared/triggers";
+import {
+  buildGitHubCommandCondition,
+  type GitHubAutomationEvent,
+} from "@open-inspect/shared/triggers";
 import type { AutomationRow, AutomationRunRow } from "../db/automation-store";
 import type * as AutomationStoreModule from "../db/automation-store";
 import type { SqlDatabase } from "../db/sql-database";
@@ -105,6 +108,118 @@ describe("GitHub event admission", () => {
       throw new Error("Unexpected database operation");
     },
   };
+
+  describe("command automations", () => {
+    const commandAutomation: AutomationRow = {
+      ...automation,
+      event_type: "issue_comment.created",
+      trigger_config: JSON.stringify({
+        conditions: [buildGitHubCommandCondition("/custom-review")],
+      }),
+    };
+    const commentEvent = (commentBody: string): GitHubAutomationEvent => ({
+      ...event,
+      eventType: "issue_comment.created",
+      triggerKey: "issue_comment:1",
+      concurrencyKey: "issue_comment:1",
+      commentBody,
+    });
+
+    beforeEach(() => {
+      mocks.candidates.mockResolvedValue([
+        { automation: commandAutomation, repositoryGranted: true },
+      ]);
+      mocks.current.mockResolvedValue(commandAutomation);
+      mocks.repositories.mockResolvedValue(
+        Array.from({ length: 40 }, (_, index) => ({
+          repo_owner: "acme",
+          repo_name: `repo-${index}`,
+          repo_id: 100 + index,
+          base_branch: "main",
+        }))
+      );
+    });
+
+    it("starts a run for the repository of a comment that starts with the command", async () => {
+      const fire = vi.fn<() => Promise<StartInvocationResult>>().mockResolvedValue(started);
+
+      const result = await admitGitHubEvent(
+        db,
+        commentEvent("/custom-review be strict"),
+        fire,
+        log
+      );
+
+      expect(result.triggered).toBe(1);
+      expect(fire).toHaveBeenCalledWith(commandAutomation, [
+        {
+          repo_owner: event.repoOwner,
+          repo_name: event.repoName,
+          repo_id: 101,
+          base_branch: "main",
+        },
+      ]);
+    });
+
+    it("starts nothing for comments without the command", async () => {
+      const fire = vi.fn<() => Promise<StartInvocationResult>>().mockResolvedValue(started);
+
+      for (const body of ["looks good", "try /custom-review later", "/custom-reviewer"]) {
+        expect(await admitGitHubEvent(db, commentEvent(body), fire, log)).toMatchObject({
+          triggered: 0,
+        });
+      }
+      expect(fire).not.toHaveBeenCalled();
+    });
+
+    it("honors a pull-request-only limit on the command", async () => {
+      const limited: AutomationRow = {
+        ...commandAutomation,
+        trigger_config: JSON.stringify({
+          conditions: [
+            buildGitHubCommandCondition("/custom-review"),
+            { type: "comment_target", operator: "eq", value: "pull_request" },
+          ],
+        }),
+      };
+      mocks.candidates.mockResolvedValue([{ automation: limited, repositoryGranted: true }]);
+      mocks.current.mockResolvedValue(limited);
+      const fire = vi.fn<() => Promise<StartInvocationResult>>().mockResolvedValue(started);
+
+      expect(
+        await admitGitHubEvent(
+          db,
+          { ...commentEvent("/custom-review"), commentTarget: "issue" },
+          fire,
+          log
+        )
+      ).toMatchObject({ triggered: 0 });
+      expect(fire).not.toHaveBeenCalled();
+
+      expect(
+        await admitGitHubEvent(
+          db,
+          { ...commentEvent("/custom-review"), commentTarget: "pull_request" },
+          fire,
+          log
+        )
+      ).toMatchObject({ triggered: 1 });
+    });
+
+    it("skips a repository outside the watch list", async () => {
+      const fire = vi.fn<() => Promise<StartInvocationResult>>().mockResolvedValue(started);
+
+      const result = await admitGitHubEvent(
+        db,
+        { ...commentEvent("/custom-review"), repositoryId: 5000 },
+        fire,
+        log
+      );
+
+      expect(result).toMatchObject({ triggered: 0, skipped: 1 });
+      expect(fire).not.toHaveBeenCalled();
+    });
+  });
 
   it("retries a grants-version race through fresh authority and target reads", async () => {
     const fire = vi

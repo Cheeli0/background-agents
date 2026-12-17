@@ -2,7 +2,7 @@
 
 import type { ConditionRegistry } from "../conditions";
 import { matchGlob } from "../glob";
-import type { AutomationEvent } from "../types";
+import { githubCommentTargetSchema, type AutomationEvent } from "../types";
 import { getGitHubConclusionOptions } from "./webhook-types";
 
 function validateGitHubConclusion(condition: { value: string }, eventType?: string): string | null {
@@ -81,6 +81,18 @@ export const githubConditions = {
     evaluate(condition, event) {
       if (event.source !== "github") return true;
       return event.workflowName === condition.value;
+    },
+  },
+  comment_target: {
+    appliesTo: ["github"] as const,
+    validate(condition) {
+      return githubCommentTargetSchema.safeParse(condition.value).success
+        ? null
+        : "Comment target must be pull_request or issue";
+    },
+    evaluate(condition, event) {
+      if (event.source !== "github") return true;
+      return event.commentTarget === condition.value;
     },
   },
   draft: {

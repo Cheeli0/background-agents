@@ -259,6 +259,149 @@ describe("matchesConditions", () => {
     });
   });
 
+  describe("GitHub text_match", () => {
+    const commentEvent = (commentBody?: string) =>
+      buildMockEvent("github", { eventType: "issue_comment.created", commentBody });
+    const textMatch = (
+      operator: "contains" | "exact" | "regex",
+      pattern: string,
+      flags?: string
+    ) => [{ type: "text_match" as const, operator, value: { pattern, flags } }];
+
+    it("matches comment text with each operator", () => {
+      const event = commentEvent("Looks good, please /deploy now");
+
+      expect(matchesConditions(textMatch("contains", "/deploy"), event, conditionRegistry)).toBe(
+        true
+      );
+      expect(matchesConditions(textMatch("contains", "/ship"), event, conditionRegistry)).toBe(
+        false
+      );
+      expect(
+        matchesConditions(textMatch("exact", "/deploy"), commentEvent("/deploy"), conditionRegistry)
+      ).toBe(true);
+      expect(matchesConditions(textMatch("exact", "/deploy"), event, conditionRegistry)).toBe(
+        false
+      );
+      expect(matchesConditions(textMatch("regex", "\\bplease\\b"), event, conditionRegistry)).toBe(
+        true
+      );
+    });
+
+    it("honors the case-insensitive flag", () => {
+      const event = commentEvent("/Deploy");
+
+      expect(matchesConditions(textMatch("contains", "/deploy"), event, conditionRegistry)).toBe(
+        false
+      );
+      expect(
+        matchesConditions(textMatch("contains", "/deploy", "i"), event, conditionRegistry)
+      ).toBe(true);
+    });
+
+    it("does not match an event without comment text", () => {
+      expect(
+        matchesConditions(textMatch("contains", "x"), commentEvent(undefined), conditionRegistry)
+      ).toBe(false);
+    });
+
+    it("is offered for issue comments and review comments only", () => {
+      const condition = textMatch("contains", "/deploy");
+      for (const eventType of ["issue_comment.created", "pull_request_review_comment.created"]) {
+        expect(validateConditions(condition, "github", conditionRegistry, eventType)).toEqual([]);
+      }
+      expect(
+        validateConditions(condition, "github", conditionRegistry, "pull_request.opened")
+      ).toEqual(['Condition "text_match" does not apply to GitHub event pull_request.opened']);
+    });
+
+    it("rejects an empty pattern and an invalid regex", () => {
+      expect(
+        validateConditions(
+          textMatch("contains", ""),
+          "github",
+          conditionRegistry,
+          "issue_comment.created"
+        )
+      ).toEqual(["Text match pattern is required"]);
+      expect(
+        validateConditions(
+          textMatch("regex", "("),
+          "github",
+          conditionRegistry,
+          "issue_comment.created"
+        )
+      ).toEqual(["Invalid regex pattern"]);
+    });
+
+    it("does not constrain other sources' events", () => {
+      expect(
+        matchesConditions(
+          textMatch("contains", "nope"),
+          buildMockEvent("webhook"),
+          conditionRegistry
+        )
+      ).toBe(true);
+    });
+  });
+
+  describe("GitHub comment_target", () => {
+    const commentOn = (commentTarget?: "pull_request" | "issue") =>
+      buildMockEvent("github", { eventType: "issue_comment.created", commentTarget });
+    const target = (value: "pull_request" | "issue") => [
+      { type: "comment_target" as const, operator: "eq" as const, value },
+    ];
+
+    it("matches only comments on the chosen kind of item", () => {
+      expect(
+        matchesConditions(target("pull_request"), commentOn("pull_request"), conditionRegistry)
+      ).toBe(true);
+      expect(matchesConditions(target("pull_request"), commentOn("issue"), conditionRegistry)).toBe(
+        false
+      );
+      expect(matchesConditions(target("issue"), commentOn("issue"), conditionRegistry)).toBe(true);
+      expect(matchesConditions(target("issue"), commentOn("pull_request"), conditionRegistry)).toBe(
+        false
+      );
+    });
+
+    it("matches neither choice when the event does not say", () => {
+      expect(
+        matchesConditions(target("pull_request"), commentOn(undefined), conditionRegistry)
+      ).toBe(false);
+      expect(matchesConditions(target("issue"), commentOn(undefined), conditionRegistry)).toBe(
+        false
+      );
+    });
+
+    it("is offered for issue comments only", () => {
+      expect(
+        validateConditions(
+          target("pull_request"),
+          "github",
+          conditionRegistry,
+          "issue_comment.created"
+        )
+      ).toEqual([]);
+      for (const eventType of ["pull_request_review_comment.created", "pull_request.opened"]) {
+        expect(
+          validateConditions(target("pull_request"), "github", conditionRegistry, eventType)
+        ).toEqual([`Condition "comment_target" does not apply to GitHub event ${eventType}`]);
+      }
+    });
+
+    it("rejects an unknown target", () => {
+      expect(
+        validateConditions(
+          [{ type: "comment_target", operator: "eq", value: "commit" } as never],
+          "github",
+          conditionRegistry,
+          "issue_comment.created"
+        )
+      ).toEqual(["Comment target must be pull_request or issue"]);
+    });
+  });
+
   describe("GitHub workflow_name", () => {
     it("matches only the configured workflow", () => {
       const event = buildMockEvent("github", { workflowName: "CI" });

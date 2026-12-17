@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import type { Environment } from "@open-inspect/shared/types/environments";
-import { MAX_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
 import type { Repo } from "@/hooks/use-repos";
 import { formatRepositoriesLabel, NO_REPOSITORY_LABEL } from "@/lib/repo-label";
 import { cn } from "@/lib/utils";
@@ -66,6 +65,7 @@ interface AutomationTargetPickerMenuProps {
   selectedRepoNames: string[];
   selectedEnvironmentIds: string[];
   targetCount: number;
+  maxTargets: number;
   loadingRepos: boolean;
   multipleSelectionEnabled: boolean;
   multiTargetAllowed: boolean;
@@ -85,6 +85,7 @@ export function AutomationTargetPickerMenu({
   selectedRepoNames,
   selectedEnvironmentIds,
   targetCount,
+  maxTargets,
   loadingRepos,
   multipleSelectionEnabled,
   multiTargetAllowed,
@@ -123,9 +124,7 @@ export function AutomationTargetPickerMenu({
               const selected = selectedEnvironmentIds.includes(environment.id);
               const disabled =
                 environment.capabilities?.canUse !== true ||
-                (multipleSelectionEnabled &&
-                  !selected &&
-                  targetCount >= MAX_AUTOMATION_REPOSITORIES);
+                (multipleSelectionEnabled && !selected && targetCount >= maxTargets);
 
               return (
                 <TargetOption
@@ -170,8 +169,7 @@ export function AutomationTargetPickerMenu({
 
         {repos.map((repo) => {
           const selected = selectedRepoNames.includes(repo.fullName.toLowerCase());
-          const disabled =
-            multipleSelectionEnabled && !selected && targetCount >= MAX_AUTOMATION_REPOSITORIES;
+          const disabled = multipleSelectionEnabled && !selected && targetCount >= maxTargets;
 
           return (
             <TargetOption

@@ -42,12 +42,12 @@ reassigned without changing ownership.
 
 ### Required Fields
 
-| Field                        | Description                                                                                                                                                                                                                                      |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Trigger Type**             | How the automation starts: schedule, inbound webhook, Sentry alert, GitHub event, or Slack message.                                                                                                                                              |
-| **Name**                     | A short label for the automation (max 200 characters). Appears in the automations list and in session titles prefixed with `[Auto]`.                                                                                                             |
-| **Repository Configuration** | Pick no repository, one repository, or (for scheduled automations) up to 10 repositories. Selecting several fans each firing out into one session per repository. Only repositories installed on the GitHub App are available.                   |
-| **Instructions**             | The prompt sent to the coding agent each time the automation fires (max 15,000 characters). Write this as you would a normal session prompt and reference the trigger context when useful. Multi-repo automations share one prompt across repos. |
+| Field                        | Description                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Trigger Type**             | How the automation starts: schedule, inbound webhook, Sentry alert, GitHub event, or Slack message.                                                                                                                                                                                                                   |
+| **Name**                     | A short label for the automation (max 200 characters). Appears in the automations list and in session titles prefixed with `[Auto]`.                                                                                                                                                                                  |
+| **Repository Configuration** | Pick no repository, one repository, or several: up to 10 for scheduled automations, where each firing fans out into one session per repository, and up to 250 for GitHub events, where the list only filters which repositories' events can start a run. Only repositories installed on the GitHub App are available. |
+| **Instructions**             | The prompt sent to the coding agent each time the automation fires (max 15,000 characters). Write this as you would a normal session prompt and reference the trigger context when useful. Multi-repo automations share one prompt across repos.                                                                      |
 
 ### Optional Fields
 
@@ -66,6 +66,7 @@ reassigned without changing ownership.
 | **Inbound Webhook** | No extra required fields                                                                                             |
 | **Sentry Alert**    | **Event Type** and **Sentry Client Secret**                                                                          |
 | **GitHub Event**    | **Event Type** and optional **Conditions**                                                                           |
+| **GitHub Command**  | **Command** (for example `/custom-review`) and optional **Conditions**; fires on Issue Comment events                |
 | **Slack Message**   | **Conditions** (a Slack Channel condition is required; a Message Text condition is optional)                         |
 
 For non-schedule automations, schedule fields are not used.
@@ -83,8 +84,10 @@ Automations can run with zero, one, or several repositories:
 - **Multiple repositories** (scheduled automations only, up to 10): each firing starts one
   independent session per repository, concurrently. Every session clones its own repository on that
   repository's default branch, runs the same instructions, and opens its own pull request if needed.
-  Event-driven triggers stay limited to one repository for now — an event arrives scoped to a
-  repository, and fanning it out to unrelated repositories has no defined semantics yet.
+  Event-driven triggers do not fan out — an event arrives scoped to a repository, and fanning it out
+  to unrelated repositories has no defined semantics. A GitHub event trigger (including a GitHub
+  Command) can instead watch up to 250 repositories and runs one session for the repository an event
+  arrived on; the other event triggers take zero or one repository.
 
 A pull request a run opens from its own prompt is created by the GitHub App, not with the executor's
 or requester's OAuth token; commits use that person's source-control identity when available,

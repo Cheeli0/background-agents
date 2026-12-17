@@ -12,6 +12,7 @@ import {
   buildWorkflowRunContextBlock,
 } from "./context";
 import {
+  GITHUB_COMMENT_TEXT_MAX_LENGTH,
   GITHUB_WEBHOOK_EVENT_CATALOG,
   checkSuiteEventSchema,
   issueCommentEventSchema,
@@ -64,6 +65,17 @@ function getActorKind(payload: GitHubEventBase): GitHubAutomationEvent["actorKin
     default:
       return undefined;
   }
+}
+
+function getCommentBody(comment: { body?: string }): string | undefined {
+  const body = comment.body;
+  if (body === undefined || body.length <= GITHUB_COMMENT_TEXT_MAX_LENGTH) return body;
+  const kept = body.slice(0, GITHUB_COMMENT_TEXT_MAX_LENGTH);
+  // Cutting mid-word could turn `/reviewer` into a matching `/review`: drop the partial last word.
+  if (/\S$/.test(kept) && /\S/.test(body[GITHUB_COMMENT_TEXT_MAX_LENGTH]) && /\s/.test(kept)) {
+    return kept.replace(/\S+$/, "");
+  }
+  return kept;
 }
 
 function getPRLabels(pr: PullRequestPayload["pull_request"]): string[] | undefined {
@@ -236,6 +248,8 @@ function normalizeIssueComment(
     repoName: getRepoName(payload),
     actor: getActor(payload),
     actorKind: getActorKind(payload),
+    commentBody: getCommentBody(payload.comment),
+    commentTarget: payload.issue.pull_request ? "pull_request" : "issue",
     contextBlock: buildIssueCommentContextBlock(payload),
     meta: {
       commentId,
@@ -265,6 +279,8 @@ function normalizeReviewComment(
     targetBranch,
     actor: getActor(payload),
     actorKind: getActorKind(payload),
+    commentBody: getCommentBody(payload.comment),
+    commentTarget: "pull_request",
     contextBlock: buildReviewCommentContextBlock(payload),
     meta: {
       commentId,

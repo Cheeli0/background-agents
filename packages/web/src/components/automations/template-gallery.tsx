@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { AutomationTriggerType } from "@open-inspect/shared/triggers";
+import { getGitHubCommand, type AutomationTriggerType } from "@open-inspect/shared/triggers";
 import {
   automationTemplates,
   TEMPLATE_CATEGORIES,
@@ -58,7 +58,11 @@ function OutputIcon({ output }: { output: AutomationTemplate["primaryOutput"] })
 }
 
 function TemplateCard({ template, teamId }: { template: AutomationTemplate; teamId?: string }) {
-  const triggerLabel = TRIGGER_LABELS[template.prefill.triggerType] ?? "Schedule";
+  const { triggerType, eventType, triggerConfig } = template.prefill;
+  const triggerLabel =
+    getGitHubCommand(eventType, triggerConfig?.conditions ?? []) !== null
+      ? "GitHub command"
+      : (TRIGGER_LABELS[triggerType] ?? "Schedule");
   const outputLabel = OUTPUT_LABELS[template.primaryOutput];
 
   return (

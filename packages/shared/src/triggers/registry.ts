@@ -8,6 +8,7 @@ import { sentrySource, sentryConditions } from "./sentry";
 import { webhookSource, webhookConditions } from "./webhook";
 import { githubSource, githubConditions } from "./github";
 import { slackSource, slackConditions } from "./slack";
+import { textMatchConditions } from "./text-match";
 
 // Cross-source and reserved Linear handlers remain here.
 import type { AutomationEvent } from "./types";
@@ -58,6 +59,7 @@ const sharedConditions = {
  */
 export const conditionRegistry: ConditionRegistry = {
   ...sharedConditions,
+  ...textMatchConditions,
   ...githubConditions,
   ...sentryConditions,
   ...webhookConditions,

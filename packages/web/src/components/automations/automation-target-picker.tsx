@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from "react";
 import type { Environment } from "@open-inspect/shared/types/environments";
-import { MAX_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
 import type { Repo } from "@/hooks/use-repos";
 import { useBranches } from "@/hooks/use-branches";
 import { NO_REPOSITORY_LABEL } from "@/lib/repo-label";
@@ -82,19 +81,21 @@ function getSelectionDescription({
   repositoryRequired,
   multiTargetAllowed,
   multipleSelectionEnabled,
+  maxTargets,
 }: {
+  maxTargets: number;
   repositoryRequired: boolean;
   multiTargetAllowed: boolean;
   multipleSelectionEnabled: boolean;
 }) {
   if (repositoryRequired && multiTargetAllowed) {
     return multipleSelectionEnabled
-      ? `Select up to ${MAX_AUTOMATION_REPOSITORIES} repositories. Matching events on any selected repository start a run for that repository.`
-      : `Select one repository, or switch to Select Multiple to match events across up to ${MAX_AUTOMATION_REPOSITORIES} repositories.`;
+      ? `Select up to ${maxTargets} repositories. Matching events on any selected repository start a run for that repository.`
+      : `Select one repository, or switch to Select Multiple to match events across up to ${maxTargets} repositories.`;
   }
   if (repositoryRequired) return "Repository-scoped triggers need exactly one repository.";
   if (multipleSelectionEnabled) {
-    return `Select up to ${MAX_AUTOMATION_REPOSITORIES} repositories and environments combined. Each firing works on every selected repository in its own session and opens one session per selected environment's full workspace.`;
+    return `Select up to ${maxTargets} repositories and environments combined. Each firing works on every selected repository in its own session and opens one session per selected environment's full workspace.`;
   }
   return "Select no repository, one repository, or one environment.";
 }
@@ -112,6 +113,7 @@ export function AutomationTargetPicker({
     selectedRepoNames,
     selectedEnvironmentIds,
     targetCount,
+    maxTargets,
     usesSingleRepository,
     selectedRepository,
     multipleSelectionEnabled,
@@ -162,6 +164,7 @@ export function AutomationTargetPicker({
     multipleSelectionEnabled,
   });
   const description = getSelectionDescription({
+    maxTargets,
     repositoryRequired,
     multiTargetAllowed,
     multipleSelectionEnabled,
@@ -211,7 +214,7 @@ export function AutomationTargetPicker({
               </span>
               {multipleSelectionEnabled && targetCount > 1 && (
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {targetCount}/{MAX_AUTOMATION_REPOSITORIES}
+                  {targetCount}/{maxTargets}
                 </span>
               )}
               <ChevronDownIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -229,6 +232,7 @@ export function AutomationTargetPicker({
               selectedRepoNames={selectedRepoNames}
               selectedEnvironmentIds={selectedEnvironmentIds}
               targetCount={targetCount}
+              maxTargets={maxTargets}
               loadingRepos={loadingRepos}
               multipleSelectionEnabled={multipleSelectionEnabled}
               multiTargetAllowed={multiTargetAllowed}

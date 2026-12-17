@@ -8,8 +8,18 @@ import { GITHUB_WEBHOOK_EVENT_CATALOG } from "./webhook-types";
 export { githubConditions } from "./conditions";
 export { normalizeGitHubEvent } from "./normalizer";
 export {
+  GITHUB_COMMAND_EVENT_TYPE,
+  GITHUB_COMMAND_MAX_LENGTH,
+  buildGitHubCommandCondition,
+  getGitHubCommand,
+  isGitHubCommandCondition,
+  parseGitHubCommand,
+} from "./command";
+export type { GitHubCommandParseResult } from "./command";
+export {
   GITHUB_WEBHOOK_EVENT_CATALOG,
   DEFAULT_GITHUB_CONCLUSION,
+  GITHUB_COMMENT_TEXT_MAX_LENGTH,
   CHECK_SUITE_CONCLUSIONS,
   WORKFLOW_RUN_CONCLUSIONS,
   getGitHubConclusionOptions,
