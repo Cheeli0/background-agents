@@ -145,6 +145,25 @@ export const messageRowSchema = z.object({
 
 export type MessageRow = z.infer<typeof messageRowSchema>;
 
+/** One original message of a batched turn: see `message_batch_members` in the schema. */
+export const messageBatchMemberRowSchema = z.object({
+  member_id: z.string(),
+  lead_id: z.string(),
+  position: z.number().int(),
+  author_id: z.string(),
+  source: messageSourceSchema,
+  content: z.string(),
+  attachments: z.string().nullable(),
+  origin_context: z.string().nullable(),
+  client_request_id: z.string().nullable(),
+  request_fingerprint: z.string().nullable(),
+  autofix_feedback_key: z.string().nullable(),
+  autofix_pr_key: z.string().nullable(),
+  created_at: z.number(),
+});
+
+export type MessageBatchMemberRow = z.infer<typeof messageBatchMemberRowSchema>;
+
 export const sessionAttachmentRowSchema = z.object({
   id: z.string(),
   mime_type: z.string(),

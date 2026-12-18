@@ -369,6 +369,7 @@ function SessionContent({
         cancellingPromptIds={cancellingPromptIds}
         onRemove={handleRemoveQueuedPrompt}
         capabilities={capabilities}
+        currentParticipantId={currentParticipantId}
       />
       {!capabilities.collaborate && capabilities.read && (
         <div className="hidden border-t border-border-muted p-4 md:block">

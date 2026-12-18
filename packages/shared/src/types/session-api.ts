@@ -148,9 +148,10 @@ export type CallbackContext = z.infer<typeof callbackContextSchema>;
 
 /**
  * Sources a public prompt caller may assert. "automation" decides who opens a
- * PR, and it and "agent" are minted only on internal paths.
+ * PR, and it and "agent" are minted only on internal paths; "api" is set from a
+ * personal access token principal, never asserted.
  */
-export const publicPromptSourceSchema = messageSourceSchema.exclude(["automation", "agent"]);
+export const publicPromptSourceSchema = messageSourceSchema.exclude(["automation", "agent", "api"]);
 
 export const sendPromptRequestSchema = z
   .object({

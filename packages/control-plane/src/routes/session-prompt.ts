@@ -147,7 +147,9 @@ export async function handleSessionPrompt(
         (ctx.principal?.kind === "service" &&
           ctx.principal.service === "slack-bot" &&
           !!ctx.principal.actor)),
-    source: body.source || "web",
+    // A token's prompts (the hosted MCP server's included) are not the web composer's,
+    // whatever source the body asserts: merged turns and queue rules tell them apart.
+    source: ctx.principal?.kind === "personal-access-token" ? "api" : body.source || "web",
     model: body.model,
     reasoningEffort: body.reasoningEffort,
     attachments,

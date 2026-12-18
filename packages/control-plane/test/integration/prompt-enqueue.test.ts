@@ -368,13 +368,17 @@ describe("POST /internal/prompt", () => {
     sandboxWs!.accept();
 
     const sandboxMessages = collectMessages(sandboxWs!, { timeoutMs: 500 });
-    const enqueue = (content: string) =>
+    // Different authors: one author's concurrent web prompts would share a turn in batch mode.
+    const enqueue = (content: string, authorId: string) =>
       stub.fetch("http://internal/internal/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, authorId: "user-1", source: "web" }),
+        body: JSON.stringify({ content, authorId, source: "web" }),
       });
-    const responses = await Promise.all([enqueue("Concurrent A"), enqueue("Concurrent B")]);
+    const responses = await Promise.all([
+      enqueue("Concurrent A", "user-1"),
+      enqueue("Concurrent B", "user-2"),
+    ]);
     expect(responses.map((response) => response.status)).toEqual([200, 200]);
 
     const prompts = (await sandboxMessages).filter((message) => message.type === "prompt");

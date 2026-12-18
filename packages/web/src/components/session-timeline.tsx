@@ -39,6 +39,7 @@ import type { SandboxEvent } from "@/types/session";
 import type { SessionParticipantProfile } from "@open-inspect/shared/types/sessions";
 import { CheckIcon, CopyIcon, ErrorIcon } from "@/components/ui/icons";
 import { resolveParticipantDisplay } from "@/lib/participant-display";
+import { messageRunDetails } from "@/lib/message-attribution";
 import { cn } from "@/lib/utils";
 import type { PromptQueueItem } from "@open-inspect/shared/types/server-messages";
 import { GitHubAutofixFeedbackCard } from "@/components/github-autofix-feedback";
@@ -499,6 +500,8 @@ function UserMessageEvent({
   );
   const authorName = isCurrentUser ? "You" : display.name;
   const avatar = display.avatar;
+  // PR feedback already says where it came from in its own header.
+  const runDetails = messageRunDetails(event.origin ? { model: event.model } : event);
   const autofixFeedback =
     event.origin?.feedback ??
     (event.origin ? parseGitHubAutofixFeedback(event.content, event.origin.kind) : null);
@@ -519,6 +522,9 @@ function UserMessageEvent({
             <img src={avatar} alt={authorName} className="w-5 h-5 rounded-full" />
           )}
           <span className="text-xs text-accent">{authorName}</span>
+          {runDetails.length > 0 && (
+            <span className="truncate text-xs text-muted-foreground">{runDetails.join(" · ")}</span>
+          )}
         </div>
       }
       time={formatEventTime(event)}

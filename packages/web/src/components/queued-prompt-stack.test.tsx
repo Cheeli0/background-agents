@@ -123,4 +123,37 @@ describe("QueuedPromptStack", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove queued prompt: Reply in Linear" }));
     expect(onRemove).toHaveBeenCalledWith("linear-prompt");
   });
+
+  it("labels a queued prompt with its author, channel and model when they aren't the default", () => {
+    render(
+      <QueuedPromptStack
+        promptQueue={[
+          {
+            messageId: "mine",
+            content: "My own prompt",
+            status: "pending",
+            source: "web",
+            author: { participantId: "participant-1", name: "Me" },
+          },
+          {
+            messageId: "theirs",
+            content: "Their Slack prompt",
+            status: "pending",
+            source: "slack",
+            author: { participantId: "participant-2", name: "Alice" },
+            model: "anthropic/claude-sonnet-4-6",
+          },
+        ]}
+        cancellingPromptIds={new Set()}
+        onRemove={vi.fn()}
+        capabilities={FULL_CAPABILITIES}
+        currentParticipantId="participant-1"
+      />
+    );
+
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "My own prompt",
+      "Alice · Slack · Claude Sonnet 4.6Their Slack prompt",
+    ]);
+  });
 });

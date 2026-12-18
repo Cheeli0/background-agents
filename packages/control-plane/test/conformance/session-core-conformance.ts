@@ -290,13 +290,18 @@ export const STORAGE_CONTRACTS: Record<
             });
           }
 
-          const userEvent = (messageId: string) => ({
-            type: "user_message" as const,
-            content: messageId,
-            messageId,
-            timestamp: 1,
-            author: { participantId: authorId, userId: "message-user", name: "User" },
-          });
+          const userEvent = (messageId: string) => [
+            {
+              memberId: messageId,
+              event: {
+                type: "user_message" as const,
+                content: messageId,
+                messageId,
+                timestamp: 1,
+                author: { participantId: authorId, userId: "message-user", name: "User" },
+              },
+            },
+          ];
           expect(repository.startMessageProcessing("message-a", 200, userEvent("message-a"))).toBe(
             true
           );

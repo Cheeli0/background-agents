@@ -227,9 +227,13 @@ describe("hosted MCP tools", () => {
     const direct = await SELF.fetch(`${BASE}/sessions/${sessionName}/prompt`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ content: "And the retry" }),
+      // A token cannot pass its prompts off as the web composer's.
+      body: JSON.stringify({ content: "And the retry", source: "web" }),
     });
     expect(direct.status).toBe(200);
+    expect(
+      await queryDO<{ source: string }>(stub, `SELECT source FROM messages ORDER BY created_at`)
+    ).toEqual([{ source: "api" }, { source: "api" }]);
 
     const { results } = await env.DB.prepare(
       `SELECT principal_kind, actor_user_id_snapshot, action, resource_id, metadata_json

@@ -223,6 +223,8 @@ Answer each review comment in its own thread, not in a summary comment. Find its
 </github_feedback_data>
 ```
 
+Feedback from one reviewer on the same pull request that queues up back to back while the agent works is [delivered as one turn](/sessions/follow-ups-and-stopping#merged-turns): one copy of these instructions, then every piece of feedback in one `github_feedback_data` array. Feedback from another reviewer, or a prompt queued in between, starts a new turn. Each piece still counts as one attempt against the 24-hour limit, the agent still answers each comment in its own thread, and the turn commits as that reviewer.
+
 The agent works on the PR's branch, pushes when it changes something, and replies on the pull request when there is something to report: validation results, an explanation of why nothing changed, or a question. It does not post status updates for their own sake. Inline review comments are answered in their own threads, and each thread is resolved once its comment is addressed.
 
 ### Skip reasons

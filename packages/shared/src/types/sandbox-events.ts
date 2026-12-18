@@ -4,6 +4,16 @@ import { harnessIdSchema } from "../harnesses";
 import { sessionDiffBaselineRepositorySchema } from "./session-diffs";
 import { resolvedSessionAttachmentsSchema } from "./session-attachments";
 import { githubAutofixOriginSchema } from "./github-autofix";
+import { messageSourceSchema } from "./message-source";
+
+/** Who sent a session message, as the timeline and the prompt queue show them. */
+export const messageAuthorSchema = z.object({
+  participantId: z.string(),
+  userId: z.string().optional(),
+  name: z.string(),
+  avatar: z.string().optional(),
+});
+export type MessageAuthor = z.infer<typeof messageAuthorSchema>;
 
 const recordSchema = z.record(z.string(), z.unknown());
 const gitSyncStatusSchema = z.enum(["pending", "in_progress", "completed", "failed"]);
@@ -287,14 +297,11 @@ const nonArtifactSandboxEventSchemas = [
     messageId: z.string(),
     timestamp: z.number(),
     ackId: z.string().optional(),
-    author: z
-      .object({
-        participantId: z.string(),
-        userId: z.string().optional(),
-        name: z.string(),
-        avatar: z.string().optional(),
-      })
-      .optional(),
+    author: messageAuthorSchema.optional(),
+    // Where the message was sent from; absent on events recorded before it was stored.
+    source: messageSourceSchema.optional(),
+    // The model the message ran on, present only when it differs from the session's model.
+    model: z.string().optional(),
     // Attachment metadata only — never inline content, which would bloat the
     // events table and every broadcast. attachmentId lets clients stream attachments.
     attachments: resolvedSessionAttachmentsSchema.optional(),

@@ -63,6 +63,35 @@ function toolCall(callId: string, tool: string, filePath: string): SandboxEvent 
 }
 
 describe("user message authors", () => {
+  it("shows where a message came from and a model other than the session's", () => {
+    render(
+      <EventItem
+        event={{ ...event(), source: "slack", model: "anthropic/claude-sonnet-4-6" }}
+        sessionId="session-1"
+        currentParticipantId="participant-1"
+        participantProfiles={{}}
+        onOpenMedia={() => {}}
+      />
+    );
+
+    expect(screen.getByText("Slack · Claude Sonnet 4.6")).toBeInTheDocument();
+  });
+
+  it("adds nothing for a web message on the session's model", () => {
+    render(
+      <EventItem
+        event={{ ...event(), source: "web" }}
+        sessionId="session-1"
+        currentParticipantId="participant-1"
+        participantProfiles={{}}
+        onOpenMedia={() => {}}
+      />
+    );
+
+    expect(screen.queryByText(/·/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Web")).not.toBeInTheDocument();
+  });
+
   it("uses the canonical profile name and avatar when available", () => {
     render(
       <EventItem
@@ -396,6 +425,57 @@ describe("completed turn activity", () => {
     expect(screen.getByText("Working on the first prompt.")).toBeInTheDocument();
     expect(screen.getByText("Finished the second prompt.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Worked for/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("batched turns", () => {
+  const batchedTurnEvents: SandboxEvent[] = [
+    { ...event(), messageId: "lead", content: "First queued prompt", timestamp: 10 },
+    { ...event(), messageId: "lead", content: "Second queued prompt", timestamp: 10.001 },
+    { ...event(), messageId: "lead", content: "Third queued prompt", timestamp: 10.002 },
+    {
+      type: "tool_call",
+      tool: "Read",
+      args: { filePath: "/workspace/package.json" },
+      callId: "call-batch",
+      messageId: "lead",
+      sandboxId: "sandbox-1",
+      timestamp: 11,
+    },
+    {
+      type: "token",
+      messageId: "lead",
+      content: "Handled all three.",
+      sandboxId: "sandbox-1",
+      timestamp: 14,
+    },
+    {
+      type: "execution_complete",
+      messageId: "lead",
+      success: true,
+      sandboxId: "sandbox-1",
+      timestamp: 15,
+    },
+  ];
+
+  it("shows each original message as its own card, then one reply", () => {
+    render(<SessionTimeline {...baseTimelineProps} events={batchedTurnEvents} />);
+
+    for (const content of ["First queued prompt", "Second queued prompt", "Third queued prompt"]) {
+      expect(screen.getByText(content)).toBeInTheDocument();
+    }
+    expect(screen.getAllByRole("button", { name: /Worked for/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Worked for 5s" })).toBeInTheDocument();
+    expect(screen.getByText("Handled all three.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Read package\.json/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps a running batch's messages and activity visible", () => {
+    render(<SessionTimeline {...baseTimelineProps} events={batchedTurnEvents.slice(0, -1)} />);
+
+    expect(screen.getByText("Third queued prompt")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Worked for/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Read package\.json/i })).toBeInTheDocument();
   });
 });
 

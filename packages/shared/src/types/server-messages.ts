@@ -2,7 +2,8 @@ import { DEFAULT_HARNESS, harnessIdSchema } from "../harnesses";
 import { z } from "zod";
 import { sessionArtifactSchema } from "./artifacts";
 import { sessionRepositoryStateSchema } from "./repositories";
-import { sandboxBootPhaseSchema, sandboxEventSchema } from "./sandbox-events";
+import { messageAuthorSchema, sandboxBootPhaseSchema, sandboxEventSchema } from "./sandbox-events";
+import { messageSourceSchema } from "./message-source";
 import {
   sandboxStatusSchema,
   sessionCapabilitiesSchema,
@@ -17,6 +18,10 @@ export const promptQueueItemSchema = z.object({
   messageId: z.string(),
   content: z.string(),
   status: z.enum(["pending", "processing"]),
+  author: messageAuthorSchema.optional(),
+  source: messageSourceSchema.optional(),
+  /** The model the prompt will run on, present only when it differs from the session's model. */
+  model: z.string().optional(),
 });
 export type PromptQueueItem = z.infer<typeof promptQueueItemSchema>;
 
