@@ -16,6 +16,7 @@ describe("automation update BFF", () => {
     const providerSelections = { xai: { mode: "api_key" } };
     await PUT(
       {
+        headers: new Headers({ "Content-Type": "application/json" }),
         cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
         json: async () => ({
           name: "Updated",
@@ -37,6 +38,7 @@ describe("automation update BFF", () => {
     const scheduleOnceAt = Date.now() + 60_000;
     await PUT(
       {
+        headers: new Headers({ "Content-Type": "application/json" }),
         cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
         json: async () => ({ scheduleOnceAt, createdBy: "attacker", enabled: true }),
       } as unknown as NextRequest,
@@ -50,6 +52,7 @@ describe("automation update BFF", () => {
   it("forwards the launch retry limit", async () => {
     await PUT(
       {
+        headers: new Headers({ "Content-Type": "application/json" }),
         cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
         json: async () => ({ maxRetries: 2 }),
       } as unknown as NextRequest,
@@ -65,6 +68,7 @@ describe("automation update BFF", () => {
   it("forwards executor changes separately from configuration", async () => {
     await PATCH(
       {
+        headers: new Headers({ "Content-Type": "application/json" }),
         cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
         json: async () => ({ userId: "user-2", teamId: "team-1", name: "Injected" }),
       } as unknown as NextRequest,

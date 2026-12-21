@@ -42,12 +42,12 @@ reassigned without changing ownership.
 
 ### Required Fields
 
-| Field                        | Description                                                                                                                                                                                                                                      |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Trigger Type**             | How the automation starts: schedule, inbound webhook, Sentry alert, GitHub event, or Slack message.                                                                                                                                              |
-| **Name**                     | A short label for the automation (max 200 characters). Appears in the automations list and in session titles prefixed with `[Auto]`.                                                                                                             |
-| **Repository Configuration** | Pick no repository, one repository, or (for scheduled automations) up to 10 repositories. Selecting several fans each firing out into one session per repository. Only repositories installed on the GitHub App are available.                   |
-| **Instructions**             | The prompt sent to the coding agent each time the automation fires (max 15,000 characters). Write this as you would a normal session prompt and reference the trigger context when useful. Multi-repo automations share one prompt across repos. |
+| Field                        | Description                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Trigger Type**             | How the automation starts: schedule, inbound webhook, Sentry alert, GitHub event, or Slack message.                                                                                                                                                                                                                   |
+| **Name**                     | A short label for the automation (max 200 characters). Appears in the automations list and in session titles prefixed with `[Auto]`.                                                                                                                                                                                  |
+| **Repository Configuration** | Pick no repository, one repository, or several: up to 10 for scheduled automations, where each firing fans out into one session per repository, and up to 250 for GitHub events, where the list only filters which repositories' events can start a run. Only repositories installed on the GitHub App are available. |
+| **Instructions**             | The prompt sent to the coding agent each time the automation fires (max 15,000 characters). Write this as you would a normal session prompt and reference the trigger context when useful. Multi-repo automations share one prompt across repos.                                                                      |
 
 ### Optional Fields
 
@@ -60,13 +60,14 @@ reassigned without changing ownership.
 
 ### Trigger-Specific Fields
 
-| Trigger Type        | Additional Fields                                                                            |
-| ------------------- | -------------------------------------------------------------------------------------------- |
-| **Schedule**        | **Schedule** (**Recurring** or **Run once**), **Timezone** (recurring only), and **Retries** |
-| **Inbound Webhook** | No extra required fields                                                                     |
-| **Sentry Alert**    | **Event Type** and **Sentry Client Secret**                                                  |
-| **GitHub Event**    | **Event Type** and optional **Conditions**                                                   |
-| **Slack Message**   | **Conditions** (a Slack Channel condition is required; a Message Text condition is optional) |
+| Trigger Type        | Additional Fields                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **Schedule**        | **Schedule** (**Recurring** or **Run once**), **Timezone** and **Concurrent runs** (recurring only), and **Retries** |
+| **Inbound Webhook** | No extra required fields                                                                                             |
+| **Sentry Alert**    | **Event Type** and **Sentry Client Secret**                                                                          |
+| **GitHub Event**    | **Event Type** and optional **Conditions**                                                                           |
+| **GitHub Command**  | **Command** (for example `/custom-review`) and optional **Conditions**; fires on Issue Comment events                |
+| **Slack Message**   | **Conditions** (a Slack Channel condition is required; a Message Text condition is optional)                         |
 
 For non-schedule automations, schedule fields are not used.
 
@@ -83,8 +84,10 @@ Automations can run with zero, one, or several repositories:
 - **Multiple repositories** (scheduled automations only, up to 10): each firing starts one
   independent session per repository, concurrently. Every session clones its own repository on that
   repository's default branch, runs the same instructions, and opens its own pull request if needed.
-  Event-driven triggers stay limited to one repository for now — an event arrives scoped to a
-  repository, and fanning it out to unrelated repositories has no defined semantics yet.
+  Event-driven triggers do not fan out — an event arrives scoped to a repository, and fanning it out
+  to unrelated repositories has no defined semantics. A GitHub event trigger (including a GitHub
+  Command) can instead watch up to 250 repositories and runs one session for the repository an event
+  arrived on; the other event triggers take zero or one repository.
 
 A pull request a run opens from its own prompt is created by the GitHub App, not with the executor's
 or requester's OAuth token; commits use that person's source-control identity when available,
@@ -305,6 +308,16 @@ event you pick — pull requests offer branch, target branch, label, and actor; 
 actor; comments offer actor. PR opened and PR updated also offer **Draft**. Changing the event type
 removes conditions the new one cannot answer, and the form says which. GitHub webhook payloads carry
 no file list, so path-pattern filtering is not offered for any GitHub event.
+
+**Commit status** (`commitStatusContext`) makes a PR Opened, PR Updated or PR Ready for Review
+automation report each run on the pull request's head commit under that name, for example
+`open-inspect`: `pending` when the run starts, then `success` or `failure` when it finishes,
+including runs the recovery sweep fails. The status links to the run's session when `WEB_APP_URL` is
+set. Branch protection can then require it. The head commit is recorded when the event fires, so a
+later push leaves the older commit's status alone and the new run reports on the new head. A skipped
+run posts nothing. Posting is best effort: a refused post is logged and never fails the run. It
+needs the GitHub App's **Commit statuses: Read & Write** permission. Other triggers and PR Closed
+reject the field.
 
 A pull request that an automation run's own prompt opens is authored by the GitHub App, so its PR
 opened event carries the App bot login (for example `my-app[bot]`) as actor, not the executor's; an
@@ -604,16 +617,16 @@ reason, and session link.
 
 ### Run Statuses
 
-| Status              | Meaning                                                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| **Starting**        | A session is being created for this run.                                                                            |
-| **Running**         | At least one session is actively executing.                                                                         |
-| **Retrying**        | A scheduled run failed to start and is waiting to launch again (see [Launch Retries](#launch-retries)).             |
-| **Completed**       | Every session finished successfully.                                                                                |
-| **Failed**          | Every session encountered an error. The failure reason is shown on the run.                                         |
-| **Partial failure** | A multi-repository run where some repositories completed and some failed.                                           |
-| **Skipped**         | A previous run was still active, or a scheduled firing was denied execution authorization.                          |
-| **Unauthorized**    | GitHub event admission found no owning-team grant for the repository (`repo_not_granted`); no session was launched. |
+| Status              | Meaning                                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Starting**        | A session is being created for this run.                                                                              |
+| **Running**         | At least one session is actively executing.                                                                           |
+| **Retrying**        | A scheduled run failed to start and is waiting to launch again (see [Launch Retries](#launch-retries)).               |
+| **Completed**       | Every session finished successfully.                                                                                  |
+| **Failed**          | Every session encountered an error. The failure reason is shown on the run.                                           |
+| **Partial failure** | A multi-repository run where some repositories completed and some failed.                                             |
+| **Skipped**         | A previous run was still active, a newer event replaced it, or a scheduled firing was denied execution authorization. |
+| **Unauthorized**    | GitHub event admission found no owning-team grant for the repository (`repo_not_granted`); no session was launched.   |
 
 When authorized, click **View session** to open the session with its output and artifacts.
 Automation read access is not session read access: history redacts session IDs, titles, and artifact
@@ -636,14 +649,39 @@ Automations display one of three statuses:
 
 ## Concurrent Runs
 
-For scheduled and manual triggers, only one run per automation can be active at a time. If one of
-those triggers fires while a previous run is still in progress, the new run is recorded as
-**Skipped** with reason "concurrent run active".
+For scheduled and manual triggers, an automation runs one firing at a time by default. A recurring
+schedule automation can raise **Concurrent runs** (`maxConcurrentRuns`, 1–10, default 1) to let up
+to that many firings be in progress at once — for example, a queue-draining automation whose runs
+outlast its cron interval. The limit counts firings, not sessions: a firing that fans out over
+several repositories holds one slot. A run waiting to retry still holds its slot.
+
+When a scheduled firing comes due at the limit, it is recorded as **Skipped** with reason
+`concurrent_run_active` and the schedule advances; **Trigger Now** at the limit is rejected with
+`409` and records nothing. The tick starts at most one firing per automation, so concurrency builds
+up one cron interval at a time rather than as a burst. Lowering the limit never stops runs already
+in progress; it only refuses new firings until enough of them finish. Event-driven and one-shot
+automations stay at 1; `maxConcurrentRuns` above 1 is rejected for anything but a recurring
+schedule.
 
 Event-driven automations use concurrency keys instead. For inbound webhooks, retries with the same
 `idempotencyKey` are treated as the same event, but separate deliveries without a shared
 `idempotencyKey` can overlap. Deliveries that share a `sessionKey` are keyed by it: a later one
 continues the first run's session rather than overlapping it.
+
+GitHub Event automations can turn on **Replace the run in progress** (`cancelInProgress`, default
+off). A new event whose concurrency key already has a run in progress then marks that run
+**Skipped** with reason `superseded`, asks its sessions to stop (best effort: a failed cancel can
+leave an old session working until it finishes on its own), and starts its own run, so the newest
+push to a pull request wins rather than losing. The replacement commits in the same batch as the new
+firing's insert, so an event that is refused (authorization, team admission, stale grants, provider
+routing, or no target that can launch) or deduplicated never stops a run. It applies within one
+automation; events for other automations on the same pull request are unaffected. Only an event with
+the same concurrency key replaces a run: issue comment events are keyed per comment, so a second
+comment on an issue starts its own run. A run superseded while its launch is still creating the
+session gets no first prompt, and its session is sent one best-effort stop request (if that fails,
+the session can keep running unobserved, as with any failed cancel). A superseded run neither adds
+nor clears an auto-pause failure. `cancelInProgress` is rejected for anything but a GitHub Event
+trigger.
 
 Slack Message triggers key concurrency by thread. Replies in a thread are not skipped — until the
 session has been idle for 7 days they continue the same session (while the run starts, during it,
@@ -683,7 +721,7 @@ auto-pause threshold.
 | Repositories per automation            | 10 (multi-select on schedule triggers) |
 | Minimum schedule interval              | 15 minutes                             |
 | Webhook payload size                   | 64 KB                                  |
-| Concurrent runs per automation         | 1 for scheduled/manual triggers only   |
+| Concurrent runs per automation         | 1 by default, up to 10 (schedule only) |
 | Consecutive failures before auto-pause | 3                                      |
 | Launch retries per scheduled run       | 5                                      |
 | Run execution timeout                  | 90 minutes                             |

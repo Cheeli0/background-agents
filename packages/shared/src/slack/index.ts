@@ -2,6 +2,7 @@ export {
   addReaction,
   authTest,
   completeExternalUpload,
+  deleteMessage,
   getChannelInfo,
   getExternalUploadUrl,
   getMessageDetails,

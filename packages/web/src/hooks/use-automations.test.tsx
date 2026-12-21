@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutomationListItem, ListAutomationsResponse } from "@open-inspect/shared";
 import { SwrFetchError } from "@/lib/swr-fetch-error";
 import { useAutomation, useAutomations } from "./use-automations";
+import { TEST_MODELS } from "@open-inspect/shared/models";
 
 let authSession: { data: { user: { id: string } } | null; status: string } = {
   data: { user: { id: "user-1" } },
@@ -26,12 +27,16 @@ function automation(id: string, name: string): AutomationListItem {
     scheduleCron: "0 9 * * *",
     scheduleOnceAt: null,
     scheduleTz: "UTC",
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoningEffort: null,
     enabled: true,
     nextRunAt: null,
     consecutiveFailures: 0,
     maxRetries: 0,
+    sandboxTimeoutMs: null,
+    maxConcurrentRuns: 1,
+    cancelInProgress: false,
+    commitStatusContext: null,
     createdBy: "user-1",
     userId: "11111111111111111111111111111111",
     createdAt: 1,

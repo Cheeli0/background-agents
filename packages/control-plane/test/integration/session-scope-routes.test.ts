@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { createExecutionContext, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamStore } from "../../src/db/teams";
@@ -36,7 +37,7 @@ async function session(id: string, parentSessionId?: string, userId: string | nu
     repoOwner: "acme",
     repoName: "web-app",
     baseBranch: "main",
-    model: "anthropic/claude-haiku-4-5",
+    model: TEST_MODELS.default,
     reasoningEffort: null,
     status: "created",
     userId,
@@ -278,6 +279,7 @@ describe("session scope routes", () => {
 
       const defaultResponse = await request("/sessions", "POST", {
         title: "Team default",
+        model: TEST_MODELS.default,
         teamId: team.id,
       });
       expect(defaultResponse.status).toBe(201);
@@ -295,6 +297,7 @@ describe("session scope routes", () => {
 
       const privateResponse = await request("/sessions", "POST", {
         title: "Explicitly private",
+        model: TEST_MODELS.default,
         teamId: team.id,
         visibility: "private",
       });

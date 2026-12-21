@@ -1,4 +1,5 @@
-import { SELF, env } from "cloudflare:test";
+import { TEST_MODELS } from "@open-inspect/shared/models";
+import { SELF, createExecutionContext, env } from "cloudflare:test";
 import { createCloudflareEnv, type WorkerBindings } from "../../src/cloudflare/platform";
 import { handleControlPlaneHttp } from "../../src/cloudflare/http-host";
 import { runInSessionDO } from "./session-do-access";
@@ -68,11 +69,6 @@ const TEST_NAMED_SESSION_DEFAULTS = {
   repoId: 12345,
   userId: "user-1",
 } as const;
-export const TEST_SESSION_PROVIDER_AUTH: SessionModelProviderAuthInput[] = [
-  { provider: "openai", authMode: "legacy_scoped_oauth", selectionSource: "legacy_fallback" },
-  { provider: "xai", authMode: "legacy_scoped_oauth", selectionSource: "legacy_fallback" },
-  { provider: "anthropic", authMode: "api_key", selectionSource: "api_key_fallback" },
-];
 
 /** Seed a canonical Better Auth session; `as` signs in a distinct user with its own role. */
 async function testBrowserSessionCookie(
@@ -163,6 +159,24 @@ export async function serviceFetch(url: string, init?: ServiceRequestInit): Prom
 }
 
 /**
+ * `serviceFetch` against the Worker with some bindings changed, for behaviour that depends on
+ * deployment configuration (for example the noop provider hidden without ENABLE_NOOP_PROVIDER).
+ */
+export async function serviceFetchWithBindings(
+  bindings: Partial<WorkerBindings>,
+  url: string,
+  init?: ServiceRequestInit
+): Promise<Response> {
+  const request = new Request(url, {
+    method: init?.method ?? DEFAULT_SERVICE_REQUEST_METHOD,
+    headers: await serviceRequestHeaders(url, init),
+    body: init?.body,
+    redirect: init?.redirect,
+  });
+  return routeRequest(request, { ...env, ...bindings }, createExecutionContext());
+}
+
+/**
  * Enroll a Slack actor the way the Slack bot does before any other request:
  * `POST /actors/me` with its attested email. A new Slack actor is refused
  * without one.
@@ -215,7 +229,7 @@ export async function initSession(overrides?: {
   };
   const id = env.SESSION.idFromName(defaults.sessionName);
   const stub = env.SESSION.get(id);
-  const { providerAuth = TEST_SESSION_PROVIDER_AUTH, ...doDefaults } = defaults;
+  const { providerAuth = [], ...doDefaults } = defaults;
   const now = Date.now();
   await new SessionIndexStore(env.DB).create({
     id: defaults.sessionName,
@@ -224,7 +238,7 @@ export async function initSession(overrides?: {
     title: defaults.title ?? null,
     repoOwner: defaults.repoOwner,
     repoName: defaults.repoName,
-    model: defaults.model ?? "anthropic/claude-haiku-4-5",
+    model: defaults.model ?? TEST_MODELS.default,
     reasoningEffort: defaults.reasoningEffort ?? null,
     baseBranch: defaults.defaultBranch ?? "main",
     repositories: defaults.repositories ?? [
@@ -245,7 +259,7 @@ export async function initSession(overrides?: {
   const res = await stub.fetch("http://internal/internal/init", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(doDefaults),
+    body: JSON.stringify({ ...doDefaults, model: defaults.model ?? TEST_MODELS.default }),
   });
   if (res.status !== 200) throw new Error(`Init failed: ${res.status}`);
   return { stub, id, sessionName: defaults.sessionName };
@@ -383,11 +397,7 @@ export async function initNamedSession(
     ...TEST_NAMED_SESSION_DEFAULTS,
     ...overrides,
   };
-  const {
-    providerAuth = TEST_SESSION_PROVIDER_AUTH,
-    githubReview = false,
-    ...doDefaults
-  } = defaults;
+  const { providerAuth = [], githubReview = false, ...doDefaults } = defaults;
   const now = Date.now();
   await new SessionIndexStore(env.DB).create({
     id: sessionName,
@@ -397,7 +407,7 @@ export async function initNamedSession(
     title: defaults.title ?? null,
     repoOwner: defaults.repoOwner ?? null,
     repoName: defaults.repoName ?? null,
-    model: defaults.model ?? "anthropic/claude-haiku-4-5",
+    model: defaults.model ?? TEST_MODELS.default,
     reasoningEffort: defaults.reasoningEffort ?? null,
     baseBranch: defaults.defaultBranch ?? "main",
     repositories:
@@ -424,7 +434,10 @@ export async function initNamedSession(
   });
 
   await beforeInit?.(env.SESSION.get(env.SESSION.idFromName(sessionName)));
-  return initNamedSessionDO(sessionName, doDefaults);
+  return initNamedSessionDO(sessionName, {
+    ...doDefaults,
+    model: defaults.model ?? TEST_MODELS.default,
+  });
 }
 
 /** Create only the named session DO for tests that manage the D1 row explicitly. */
@@ -665,4 +678,17 @@ export async function seedSandboxAuthHash(
       opts.status ?? "ready"
     );
   });
+}
+
+/**
+ * Global Slack and Linear settings saves require a classification model. Tests about other
+ * settings add the noop one (noop is connected by API key in every integration test) with this.
+ */
+export function withClassificationModel<T extends { defaults?: object }>(
+  settings: T
+): T & { defaults: { classificationModel: string } } {
+  return {
+    ...settings,
+    defaults: { classificationModel: TEST_MODELS.default, ...settings.defaults },
+  };
 }

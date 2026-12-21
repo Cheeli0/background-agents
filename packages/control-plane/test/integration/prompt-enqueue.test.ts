@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { createExecutionContext, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { handleControlPlaneHttp } from "../../src/cloudflare/http-host";
@@ -367,13 +368,17 @@ describe("POST /internal/prompt", () => {
     sandboxWs!.accept();
 
     const sandboxMessages = collectMessages(sandboxWs!, { timeoutMs: 500 });
-    const enqueue = (content: string) =>
+    // Different authors: one author's concurrent web prompts would share a turn in batch mode.
+    const enqueue = (content: string, authorId: string) =>
       stub.fetch("http://internal/internal/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, authorId: "user-1", source: "web" }),
+        body: JSON.stringify({ content, authorId, source: "web" }),
       });
-    const responses = await Promise.all([enqueue("Concurrent A"), enqueue("Concurrent B")]);
+    const responses = await Promise.all([
+      enqueue("Concurrent A", "user-1"),
+      enqueue("Concurrent B", "user-2"),
+    ]);
     expect(responses.map((response) => response.status)).toEqual([200, 200]);
 
     const prompts = (await sandboxMessages).filter((message) => message.type === "prompt");
@@ -439,7 +444,7 @@ describe("POST /internal/prompt", () => {
       channel: "C1234",
       threadTs: "1234567890.123456",
       repoFullName: "acme/web-app",
-      model: "anthropic/claude-haiku-4-5",
+      model: TEST_MODELS.default,
     };
 
     const res = await stub.fetch("http://internal/internal/prompt", {

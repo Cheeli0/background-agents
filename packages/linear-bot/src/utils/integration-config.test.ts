@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex, verifyServiceSignature } from "@open-inspect/shared/service-auth";
 import type { Env } from "../types";
@@ -79,7 +80,7 @@ describe("getLinearConfig", () => {
         if (failure === "network") throw new Error("Control plane unavailable");
         if (failure === "invalid-json") return new Response("{not-json");
         if (failure === "malformed")
-          return Response.json({ config: { model: "openai/gpt-6.2-sol" } });
+          return Response.json({ config: { model: TEST_MODELS.default } });
         return new Response(null, {
           status: failure === "denied" ? 403 : failure === "not-found" ? 404 : 503,
         });

@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Logger } from "../logger";
 import {
@@ -23,7 +24,7 @@ const LINEAR_CALLBACK_CONTEXT = {
   issueId: "issue-1",
   issueIdentifier: "ENG-1",
   issueUrl: "https://linear.app/acme/issue/ENG-1",
-  model: "anthropic/claude-haiku-4-5",
+  model: TEST_MODELS.default,
 };
 
 const SLACK_CALLBACK_CONTEXT = {
@@ -63,6 +64,7 @@ function createTestHarness(overrides?: {
   env?: Partial<CallbackServiceEnv>;
   getSessionId?: () => string;
   completeAutomationRun?: CallbackServiceDeps["completeAutomationRun"];
+  completeGitHubReviewStatus?: CallbackServiceDeps["completeGitHubReviewStatus"];
 }) {
   const log = createMockLogger();
   const repository = createMockRepository();
@@ -96,6 +98,7 @@ function createTestHarness(overrides?: {
     log,
     getSessionId: overrides?.getSessionId ?? (() => "session-123"),
     completeAutomationRun: overrides?.completeAutomationRun,
+    completeGitHubReviewStatus: overrides?.completeGitHubReviewStatus,
     sleep,
   };
 
@@ -660,7 +663,7 @@ describe("CallbackNotificationService", () => {
           issueId: " issue-1 ",
           issueIdentifier: "LIN-123",
           issueUrl: "https://linear.app/acme/issue/LIN-123",
-          model: "anthropic/claude-haiku-4-5",
+          model: TEST_MODELS.default,
         }),
         source: "linear",
       });
@@ -729,7 +732,7 @@ describe("CallbackNotificationService", () => {
         issueId: "issue-1",
         issueIdentifier: "ENG-1",
         issueUrl: "https://linear.app/acme/issue/ENG-1",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         organizationId: "org-1",
         appUserId: "app-user-1",
         transitionIssueOnStart: true,
@@ -882,7 +885,7 @@ describe("CallbackNotificationService", () => {
       channel: "C123",
       threadTs: "111.222",
       repoFullName: "acme/app",
-      model: "anthropic/claude-haiku-4-5",
+      model: TEST_MODELS.default,
     };
     // `now` is a wall-clock reading taken by the sandbox-event router.
     const NOW = 1_700_000_000_000;
@@ -1263,67 +1266,18 @@ describe("CallbackNotificationService", () => {
       expect(harness.slackBot.fetch).not.toHaveBeenCalled();
     });
 
-    it("is renewed by a delivered tool-call callback, so a busy turn pays nothing", async () => {
+    it("still refreshes after a tool-call callback, which only updates the plan", async () => {
       const fetchMock = withSlackMessage();
       const toolCallAt = Date.now();
 
       await harness.service.notifyToolCall("msg-1", { type: "tool_call", tool: "bash" });
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
-      // That callback set the Slack indicator, so a heartbeat arriving inside
-      // the interval has nothing left to do.
+      // A turn that keeps calling tools must still renew its status, or Slack
+      // drops it from processing (and its stop button) after an hour.
       await harness.service.refreshSlackActivity("msg-1", toolCallAt + 30_000);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    });
-
-    it("does not let an in-flight refresh rewind the window past a newer tool call", async () => {
-      vi.useFakeTimers();
-      try {
-        const fetchMock = withSlackMessage();
-        let release!: (response: Response) => void;
-        let markOnWire!: () => void;
-        // Park the refresh on the wire, keyed on its route rather than on call
-        // order — the refresh awaits HMAC signing first, so the tool call can
-        // otherwise reach `fetch` before it does.
-        const refreshOnWire = new Promise<void>((resolve) => {
-          markOnWire = resolve;
-        });
-        fetchMock.mockImplementation((url) => {
-          if (!String(url).endsWith("/callbacks/activity")) {
-            return Promise.resolve(new Response("ok", { status: 200 }));
-          }
-          markOnWire();
-          return new Promise<Response>((resolve) => {
-            release = resolve;
-          });
-        });
-
-        vi.setSystemTime(NOW);
-        const refresh = harness.service.refreshSlackActivity("msg-1", NOW);
-        await refreshOnWire;
-
-        // A tool call asserts the indicator two intervals later, while the
-        // refresh minted at NOW is still in flight.
-        vi.setSystemTime(NOW + 2 * SLACK_ACTIVITY_REFRESH_INTERVAL_MS);
-        await harness.service.notifyToolCall("msg-1", { type: "tool_call", tool: "bash" });
-
-        release(new Response("ok", { status: 200 }));
-        await refresh;
-
-        // Back to a plain responder so the probe below fails on the assertion
-        // rather than by parking on the wire.
-        fetchMock.mockResolvedValue(new Response("ok", { status: 200 }));
-        const sent = fetchMock.mock.calls.length;
-        // The tool call's assertion is the newer truth. If the resolved
-        // refresh had rewound the window to NOW, this would re-send.
-        await harness.service.refreshSlackActivity(
-          "msg-1",
-          NOW + 2 * SLACK_ACTIVITY_REFRESH_INTERVAL_MS + 1_000
-        );
-        expect(fetchMock.mock.calls).toHaveLength(sent);
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[1][0])).toMatch(/\/callbacks\/activity$/);
     });
   });
 
@@ -1352,6 +1306,10 @@ describe("CallbackNotificationService", () => {
         "https://internal/callbacks/tool_call",
         expect.anything()
       );
+      // The Slack bot keys its per-turn progress message by the turn.
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+        messageId: "msg-1",
+      });
 
       // Second call within 3s should be throttled
       await harness.service.notifyToolCall("msg-1", { type: "tool_call", tool: "read" });
@@ -1719,6 +1677,71 @@ describe("CallbackNotificationService", () => {
         });
         expect(fetchMock).toHaveBeenCalledTimes(2);
       });
+    });
+  });
+
+  describe("notifyComplete — GitHub review status", () => {
+    const GITHUB_REVIEW_CONTEXT = {
+      source: "github_review",
+      repositoryId: 42,
+      repoOwner: "acme",
+      repoName: "app",
+      headSha: "a".repeat(40),
+    };
+
+    it("hands the review's outcome to the status writer, never to a bot", async () => {
+      const completeGitHubReviewStatus = vi.fn(async () => "written");
+      const h = createTestHarness({ completeGitHubReviewStatus });
+      h.repository.getMessageCallbackContext.mockReturnValue({
+        callback_context: JSON.stringify(GITHUB_REVIEW_CONTEXT),
+        source: "github",
+      });
+
+      await h.service.notifyComplete("msg-1", false, "Execution was cancelled");
+
+      expect(completeGitHubReviewStatus).toHaveBeenCalledWith({
+        sessionId: "session-123",
+        messageId: "msg-1",
+        context: GITHUB_REVIEW_CONTEXT,
+        success: false,
+        error: "Execution was cancelled",
+      });
+      expect(h.slackBot.fetch).not.toHaveBeenCalled();
+      expect(h.linearBot.fetch).not.toHaveBeenCalled();
+      expect(h.log.info).toHaveBeenCalledWith(
+        "callback.complete_delivery",
+        expect.objectContaining({ source: "github_review", outcome: "success" })
+      );
+    });
+
+    it("rejects a malformed review context without writing", async () => {
+      const completeGitHubReviewStatus = vi.fn(async () => "written");
+      const h = createTestHarness({ completeGitHubReviewStatus });
+      h.repository.getMessageCallbackContext.mockReturnValue({
+        callback_context: JSON.stringify({ ...GITHUB_REVIEW_CONTEXT, headSha: "main" }),
+        source: "github",
+      });
+
+      await h.service.notifyComplete("msg-1", true);
+
+      expect(completeGitHubReviewStatus).not.toHaveBeenCalled();
+      expect(h.slackBot.fetch).not.toHaveBeenCalled();
+      expect(h.log.info).toHaveBeenCalledWith(
+        "callback.complete_delivery",
+        expect.objectContaining({ reject_reason: "invalid_callback_context" })
+      );
+    });
+
+    it("sends no tool-call progress for a review", async () => {
+      const h = createTestHarness();
+      h.repository.getMessageCallbackContext.mockReturnValue({
+        callback_context: JSON.stringify(GITHUB_REVIEW_CONTEXT),
+        source: "github",
+      });
+
+      await h.service.notifyToolCall("msg-1", { type: "tool_call", tool: "bash", callId: "c1" });
+
+      expect(h.slackBot.fetch).not.toHaveBeenCalled();
     });
   });
 

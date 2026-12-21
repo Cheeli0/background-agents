@@ -15,10 +15,10 @@ import {
   readProviderAuthorizationCodeStatus,
   renameProviderAccount,
   setProviderAccountDefault,
+  setProviderDefaultApiKey,
   startProviderAuthorizationCode,
   startProviderDeviceAuthorization,
   type ProviderResourceError,
-  useLegacyProviderCredentials,
   useProviderAccounts,
 } from "./use-provider-accounts";
 
@@ -58,63 +58,21 @@ const account = {
   archivedAt: null,
 };
 
-describe("useLegacyProviderCredentials", () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it("retains the exact legacy key locations", async () => {
-    vi.mocked(browserApiFetch).mockResolvedValue(
-      Response.json({
-        legacyKeys: [
-          { scope: "global", key: "OPENAI_OAUTH_REFRESH_TOKEN" },
-          {
-            scope: "repository",
-            scopeId: "7",
-            repository: "acme/repo",
-            key: "XAI_OAUTH_ACCESS_TOKEN",
-          },
-          { scope: "environment", scopeId: "env-1", key: "XAI_OAUTH_REFRESH_TOKEN" },
-        ],
-      })
-    );
-
-    const { result } = renderHook(() => useLegacyProviderCredentials(), { wrapper });
-
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.legacyKeys).toEqual([
-      { scope: "global", key: "OPENAI_OAUTH_REFRESH_TOKEN" },
-      {
-        scope: "repository",
-        scopeId: "7",
-        repository: "acme/repo",
-        key: "XAI_OAUTH_ACCESS_TOKEN",
-      },
-      { scope: "environment", scopeId: "env-1", key: "XAI_OAUTH_REFRESH_TOKEN" },
-    ]);
-  });
-
-  it("rejects an invalid inventory response", async () => {
-    vi.mocked(browserApiFetch).mockResolvedValue(Response.json({ legacyKeys: "invalid" }));
-
-    const { result } = renderHook(() => useLegacyProviderCredentials(), { wrapper });
-
-    await waitFor(() => expect(result.current.error).toBeInstanceOf(Error));
-  });
-});
-
 describe("useProviderAccounts", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("does not request provider resources without read permission", () => {
     permissions.clear();
 
-    const { result } = renderHook(
-      () => ({ accounts: useProviderAccounts(), legacy: useLegacyProviderCredentials() }),
-      { wrapper }
-    );
+    const { result } = renderHook(() => ({ accounts: useProviderAccounts() }), { wrapper });
 
     expect(browserApiFetch).not.toHaveBeenCalled();
-    expect(result.current.accounts).toMatchObject({ accounts: [], defaults: [], loading: false });
-    expect(result.current.legacy).toMatchObject({ legacyKeys: [], loading: false });
+    expect(result.current.accounts).toMatchObject({
+      accounts: [],
+      defaults: [],
+      defaultsKnown: false,
+      loading: false,
+    });
   });
 
   it("clears provider resources when read permission is revoked", async () => {
@@ -140,10 +98,21 @@ describe("useProviderAccounts", () => {
     const { result } = renderHook(() => useProviderAccounts(), { wrapper });
 
     await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.defaultsKnown).toBe(true);
     expect(result.current.providers).toEqual([
       { provider: "openai", displayName: "OpenAI", subscriptionName: "ChatGPT" },
       { provider: "xai", displayName: "xAI", subscriptionName: "SuperGrok" },
       { provider: "anthropic", displayName: "Anthropic", subscriptionName: "Claude" },
+      {
+        provider: "google-vertex",
+        displayName: "Google Vertex AI",
+        subscriptionName: "Google Vertex AI keyless access",
+      },
+      {
+        provider: "amazon-bedrock",
+        displayName: "Amazon Bedrock",
+        subscriptionName: "AWS default credentials",
+      },
     ]);
     expect(browserApiFetch).toHaveBeenCalledTimes(2);
     expect(browserApiFetch).not.toHaveBeenCalledWith("/api/model-subscription-providers");
@@ -176,7 +145,7 @@ describe("provider account API response boundaries", () => {
     const providerDefault = {
       provider: "openai",
       providerAccountId: account.id,
-      unattendedMode: "provider_account",
+      defaultApiKeyAccountId: null,
       createdBy: null,
       updatedBy: null,
       createdAt: 1,
@@ -184,12 +153,21 @@ describe("provider account API response boundaries", () => {
     };
     vi.mocked(browserApiFetch)
       .mockResolvedValueOnce(Response.json({ account }))
+      .mockResolvedValueOnce(Response.json({ default: providerDefault }))
       .mockResolvedValueOnce(Response.json({ default: providerDefault }));
 
     await expect(renameProviderAccount(account.id, "Primary")).resolves.toEqual(account);
-    await expect(
-      setProviderAccountDefault("openai", account.id, "provider_account")
-    ).resolves.toEqual(providerDefault);
+    await expect(setProviderAccountDefault("openai", account.id)).resolves.toEqual(providerDefault);
+    await expect(setProviderDefaultApiKey("openai", account.id)).resolves.toEqual(providerDefault);
+    expect(
+      vi
+        .mocked(browserApiFetch)
+        .mock.calls.slice(1)
+        .map(([path]) => path)
+    ).toEqual([
+      "/api/model-provider-account-defaults/openai",
+      "/api/model-provider-account-defaults/openai/api-key",
+    ]);
   });
 
   it("rejects malformed mutation payloads and non-204 empty responses", async () => {

@@ -9,6 +9,7 @@
 # - schedule.tf       Optional out-of-hours stop and start
 # - dns.tf            Optional Route 53 record
 # - sandboxes.tf      Optional EC2 sandboxes: their network, profile and the launch grant
+# - web.tf            Optional web app container: its registry, deployed image and DNS
 
 data "aws_region" "current" {}
 
@@ -35,7 +36,6 @@ locals {
   # so a key nobody set is absent rather than a working credential everyone can
   # read in this repository.
   default_secret_names = [
-    "ANTHROPIC_API_KEY",
     "BROWSER_AUTH_SECRET",
     "GITHUB_APP_ID",
     "GITHUB_APP_INSTALLATION_ID",

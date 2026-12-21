@@ -37,7 +37,7 @@ describe("session provider auth persistence", () => {
       displayName: "Second",
       now: 20,
     });
-    await defaults.set("openai", FIRST_ACCOUNT_ID, "provider_account", null, 30);
+    await defaults.set("openai", FIRST_ACCOUNT_ID, null, 30);
 
     const providerAuth = await resolveSessionProviderAuth(env.DB, {
       unattended: false,
@@ -81,23 +81,38 @@ describe("session provider auth persistence", () => {
     // changing D1 state or letting Vitest tear down its module-resolution RPC.
     await waitForSandboxStatus(env.SESSION.get(env.SESSION.idFromName(sessionId)), "failed");
 
-    await defaults.set("openai", SECOND_ACCOUNT_ID, "provider_account", null, 60);
+    await defaults.set("openai", SECOND_ACCOUNT_ID, null, 60);
 
-    await expect(new SessionIndexStore(env.DB).getCompleteProviderAuth(sessionId)).resolves.toEqual(
-      [
-        { provider: "anthropic", authMode: "api_key", selectionSource: "api_key_fallback" },
-        {
-          provider: "openai",
-          authMode: "provider_account",
-          providerAccountId: FIRST_ACCOUNT_ID,
-          selectionSource: "installation_default",
-        },
-        {
-          provider: "xai",
-          authMode: "legacy_scoped_oauth",
-          selectionSource: "legacy_fallback",
-        },
-      ]
-    );
+    await expect(new SessionIndexStore(env.DB).getProviderAuth(sessionId)).resolves.toEqual([
+      {
+        provider: "openai",
+        authMode: "provider_account",
+        providerAccountId: FIRST_ACCOUNT_ID,
+        selectionSource: "installation_default",
+      },
+    ]);
+  });
+
+  it("reads a legacy scoped OAuth row written by an old worker as missing", async () => {
+    const sessionId = `legacy-row-${Date.now()}`;
+    await env.DB.prepare(
+      `INSERT INTO sessions
+         (id, title, repo_owner, repo_name, model, status, spawn_source, spawn_depth,
+          created_at, updated_at)
+       VALUES (?, 'Legacy', NULL, NULL, 'openai/gpt-5', 'created', 'user', 0, 1, 1)`
+    )
+      .bind(sessionId)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO session_model_provider_auth
+         (session_id, provider, auth_mode, selection_source, created_at)
+       VALUES (?, 'openai', 'legacy_scoped_oauth', 'legacy_migration', 1)`
+    )
+      .bind(sessionId)
+      .run();
+
+    const store = new SessionIndexStore(env.DB);
+    await expect(store.getProviderAuth(sessionId)).resolves.toEqual([]);
+    await expect(store.getProviderAuthForProvider(sessionId, "openai")).resolves.toBeNull();
   });
 });

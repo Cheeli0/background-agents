@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { SELF, env, createExecutionContext } from "cloudflare:test";
 import { runInSessionDO } from "./session-do-access";
@@ -37,6 +38,10 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
     reasoningEffort?: string | null;
     ownerTeamId?: string | null;
     visibility?: "team" | "workspace" | "private";
+    /** Give the parent an explicit google-vertex snapshot row (lazy provider). */
+    vertexAuth?: boolean;
+    /** Give the parent an explicit amazon-bedrock snapshot row (lazy provider). */
+    bedrockAuth?: boolean;
   }) {
     const parentName = `parent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const store = new SessionIndexStore(env.DB);
@@ -48,7 +53,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       title: "Parent",
       repoOwner: "acme",
       repoName: "web-app",
-      model: opts?.model ?? "anthropic/claude-sonnet-5-5",
+      model: opts?.model ?? TEST_MODELS.default,
       reasoningEffort: opts?.reasoningEffort ?? null,
       baseBranch: null,
       status: "active",
@@ -60,9 +65,24 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       environmentId: opts?.environmentId ?? null,
       userId: opts?.canonicalUserId ?? null,
       providerAuth: [
-        { provider: "openai", authMode: "legacy_scoped_oauth", selectionSource: "legacy_fallback" },
-        { provider: "xai", authMode: "legacy_scoped_oauth", selectionSource: "legacy_fallback" },
-        { provider: "anthropic", authMode: "api_key", selectionSource: "api_key_fallback" },
+        ...(opts?.bedrockAuth
+          ? [
+              {
+                provider: "amazon-bedrock" as const,
+                authMode: "api_key" as const,
+                selectionSource: "explicit",
+              },
+            ]
+          : []),
+        ...(opts?.vertexAuth
+          ? [
+              {
+                provider: "google-vertex" as const,
+                authMode: "api_key" as const,
+                selectionSource: "explicit",
+              },
+            ]
+          : []),
       ],
       createdAt: now,
       updatedAt: now,
@@ -75,7 +95,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       ...(opts?.userId != null && { userId: opts.userId }),
       ...(opts?.canonicalUserId != null && { canonicalUserId: opts.canonicalUserId }),
       ...(opts?.scmLogin != null && { scmLogin: opts.scmLogin }),
-      ...(opts?.model != null && { model: opts.model }),
+      model: opts?.model ?? TEST_MODELS.default,
       ...(opts?.reasoningEffort != null && { reasoningEffort: opts.reasoningEffort }),
     });
 
@@ -554,6 +574,66 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
     expect(child?.automationRunId).toBe("run-1");
   });
 
+  it.each([
+    { vertexAuth: false, expected: null },
+    {
+      vertexAuth: true,
+      expected: { authMode: "api_key", selectionSource: "explicit" },
+    },
+  ])(
+    "inherits a google-vertex row only when the parent has one (vertexAuth=$vertexAuth)",
+    async ({ vertexAuth, expected }) => {
+      const { parentName, sandboxToken, store } = await setupParent({ vertexAuth });
+      const res = await SELF.fetch(`https://test.local/sessions/${parentName}/children`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sandboxToken}` },
+        body: JSON.stringify({ title: "Child", prompt: "Inherit provider auth" }),
+      });
+      expect(res.status).toBe(201);
+      const { sessionId } = await res.json<{ sessionId: string }>();
+      const row = await store.getProviderAuthForProvider(sessionId, "google-vertex");
+      if (expected === null) {
+        expect(row).toBeNull();
+      } else {
+        expect(row).toMatchObject({ ...expected, inheritedFromSessionId: parentName });
+      }
+      // Only the parent's own rows are inherited.
+      await expect(store.getProviderAuth(sessionId)).resolves.toHaveLength(
+        expected === null ? 0 : 1
+      );
+    }
+  );
+
+  it.each([
+    { bedrockAuth: false, expected: null },
+    {
+      bedrockAuth: true,
+      expected: { authMode: "api_key", selectionSource: "explicit" },
+    },
+  ])(
+    "inherits an amazon-bedrock row only when the parent has one (bedrockAuth=$bedrockAuth)",
+    async ({ bedrockAuth, expected }) => {
+      const { parentName, sandboxToken, store } = await setupParent({ bedrockAuth });
+      const res = await SELF.fetch(`https://test.local/sessions/${parentName}/children`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sandboxToken}` },
+        body: JSON.stringify({ title: "Child", prompt: "Inherit provider auth" }),
+      });
+      expect(res.status).toBe(201);
+      const { sessionId } = await res.json<{ sessionId: string }>();
+      const row = await store.getProviderAuthForProvider(sessionId, "amazon-bedrock");
+      if (expected === null) {
+        expect(row).toBeNull();
+      } else {
+        expect(row).toMatchObject({ ...expected, inheritedFromSessionId: parentName });
+      }
+      // Only the parent's own rows are inherited.
+      await expect(store.getProviderAuth(sessionId)).resolves.toHaveLength(
+        expected === null ? 0 : 1
+      );
+    }
+  );
+
   it("persists environment provenance for spawned children", async () => {
     const { parentName, sandboxToken, store } = await setupParent({
       repoId: 12345,
@@ -650,7 +730,10 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
   });
 
   it("persists inherited reasoning effort for children and grandchildren", async () => {
-    const { parentName, sandboxToken, store } = await setupParent({ reasoningEffort: "high" });
+    const { parentName, sandboxToken, store } = await setupParent({
+      model: TEST_MODELS.reasoning,
+      reasoningEffort: "high",
+    });
 
     const childRes = await SELF.fetch(`https://test.local/sessions/${parentName}/children`, {
       method: "POST",
@@ -703,7 +786,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
   it("rejects a disabled model override for grandchildren", async () => {
     const { parentName, sandboxToken } = await setupParent();
 
-    await seedEnabledModels(["anthropic/claude-sonnet-5-5"]);
+    await seedEnabledModels([TEST_MODELS.default]);
 
     const childRes = await SELF.fetch(`https://test.local/sessions/${parentName}/children`, {
       method: "POST",
@@ -735,24 +818,24 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
         body: JSON.stringify({
           title: "Grandchild",
           prompt: "Use a disabled model",
-          model: "opencode/kimi-k3",
+          model: TEST_MODELS.reasoning,
         }),
       }
     );
 
     expect(grandchildRes.status).toBe(400);
     await expect(grandchildRes.json()).resolves.toEqual({
-      error: 'Model "opencode/kimi-k3" is not enabled',
+      error: `Model "${TEST_MODELS.reasoning}" is not enabled`,
     });
   });
 
   it("uses an enabled fallback when the inherited parent model was disabled", async () => {
     const { parentName, sandboxToken, store } = await setupParent({
-      model: "openai/gpt-6.2-sol",
-      reasoningEffort: "xhigh",
+      model: TEST_MODELS.reasoning,
+      reasoningEffort: "high",
     });
 
-    await seedEnabledModels(["anthropic/claude-haiku-4-5"]);
+    await seedEnabledModels([TEST_MODELS.default]);
 
     const response = await SELF.fetch(`https://test.local/sessions/${parentName}/children`, {
       method: "POST",
@@ -766,7 +849,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
     expect(response.status).toBe(201);
     const child = await response.json<{ sessionId: string }>();
     const storedChild = await store.get(child.sessionId);
-    expect(storedChild?.model).toBe("anthropic/claude-haiku-4-5");
+    expect(storedChild?.model).toBe(TEST_MODELS.default);
     expect(storedChild?.reasoningEffort).toBeNull();
   });
 
@@ -833,7 +916,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
         title: `Active Child ${i}`,
         repoOwner: "acme",
         repoName: "web-app",
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.default,
         reasoningEffort: null,
         baseBranch: null,
         status: "created",
@@ -874,7 +957,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
         title: `Child ${i}`,
         repoOwner: "acme",
         repoName: "web-app",
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.default,
         reasoningEffort: null,
         baseBranch: null,
         status: i < 4 ? "created" : "completed", // 4 active, 11 completed = 15 total
@@ -971,7 +1054,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       title: "Child A",
       repoOwner: "acme",
       repoName: "web-app",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       reasoningEffort: null,
       baseBranch: null,
       status: "created",
@@ -989,7 +1072,7 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       title: "Child B",
       repoOwner: "acme",
       repoName: "web-app",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       reasoningEffort: null,
       baseBranch: null,
       status: "completed",

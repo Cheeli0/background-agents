@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { beforeEach, describe, expect, it } from "vitest";
 import { env, SELF } from "cloudflare:test";
 import {
@@ -20,7 +21,6 @@ import {
   seedActiveUser,
   seedSandboxAuthHash,
   serviceFetch,
-  TEST_SESSION_PROVIDER_AUTH,
 } from "./helpers";
 import { memorySelectorForTest, seedMemorySession, seedPrompt } from "./memory-test-helpers";
 
@@ -398,7 +398,7 @@ describe("personal memory in integration-started sessions", () => {
       service,
       actor,
       method: "POST",
-      body: JSON.stringify({ title: "Integration session", ...body }),
+      body: JSON.stringify({ title: "Integration session", model: TEST_MODELS.default, ...body }),
     });
     expect(response.status).toBe(201);
     const { sessionId } = (await response.json()) as { sessionId: string };
@@ -459,11 +459,10 @@ describe("child sessions spawned through the route", () => {
       visibility: "workspace",
       repoOwner: null,
       repoName: null,
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       reasoningEffort: null,
       baseBranch: null,
       status: "active",
-      providerAuth: TEST_SESSION_PROVIDER_AUTH,
       memory: resolvedPin(
         await memorySelectorForTest().select({
           principal: { userId: OWNER, ownerTeamId: null },
@@ -479,6 +478,7 @@ describe("child sessions spawned through the route", () => {
       repoOwner: null,
       repoName: null,
       repoId: null,
+      model: TEST_MODELS.default,
     });
     await seedSandboxAuthHash(stub, { authToken: `token-${id}`, sandboxId: `sandbox-${id}` });
     await seedPrompt(stub, promptBy);

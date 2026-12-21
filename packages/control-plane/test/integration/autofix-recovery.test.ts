@@ -1,12 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { env } from "cloudflare:test";
 import {
   githubAutofixSessionResponseSchema,
   type GitHubAutofixSessionCommand,
 } from "@open-inspect/shared";
+import { TEST_MODELS } from "@open-inspect/shared/models";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { env } from "cloudflare:test";
 import type { SessionDO } from "../../src/cloudflare/durable-object";
 import { createDurableObjectSessionPlatform } from "../../src/cloudflare/session-platform";
-import { GlobalSecretsStore } from "../../src/db/global-secrets";
 import { SessionStatusProjectionStore } from "../../src/db/session-status-projection-store";
 import type { SessionWebSocket } from "../../src/platform-ports";
 import { ModalSandboxProvider } from "../../src/sandbox/providers/modal-provider";
@@ -20,15 +20,21 @@ import {
   type ShutdownRecord,
 } from "../../src/session/sandbox-shutdown-repository";
 import type { SandboxCommand } from "../../src/session/types";
+import { createCloudflareEnv } from "../../src/cloudflare/platform";
+import { createProviderApiKey } from "../../src/db/provider-api-keys";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, seedSandboxAuth } from "./helpers";
+import { initNamedSession, seedSandboxAuth, sqlDatabase } from "./helpers";
 import { runInSessionDO, type SessionDOInternals } from "./session-do-access";
 
 beforeEach(async () => {
   await cleanD1Tables();
-  await new GlobalSecretsStore(env.DB, env.REPO_SECRETS_ENCRYPTION_KEY!).setSecrets({
-    ANTHROPIC_API_KEY: "test-anthropic-key",
-  });
+  await createProviderApiKey(
+    sqlDatabase(env.DB),
+    createCloudflareEnv(env),
+    "anthropic",
+    { ANTHROPIC_API_KEY: "test-anthropic-key" },
+    { userId: null }
+  );
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -56,7 +62,7 @@ function feedback(
 
 async function recoverySession() {
   const { stub } = await initNamedSession(`autofix-recovery-${crypto.randomUUID()}`, {
-    model: "anthropic/claude-haiku-4-5",
+    model: TEST_MODELS.default,
   });
   await seedSandboxAuth(stub, {
     authToken: "autofix-recovery-token",

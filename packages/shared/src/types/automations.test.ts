@@ -4,9 +4,16 @@ import {
   validateAutomationTargetCounts,
   createAutomationRequestSchema,
   listAutomationsResponseSchema,
+  DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS,
+  MAX_AUTOMATION_CONCURRENT_RUNS,
+  MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH,
   MAX_AUTOMATION_RETRIES,
+  MAX_AUTOMATION_SANDBOX_TIMEOUT_MS,
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES,
+  MIN_AUTOMATION_SANDBOX_TIMEOUT_MS,
   updateAutomationRequestSchema,
 } from "./automations";
+import { DEFAULT_FINAL_SNAPSHOT_BUFFER_MS } from "./integrations";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 const USER_ID = "11111111111111111111111111111111";
@@ -26,6 +33,9 @@ const automation = {
   nextRunAt: 123,
   consecutiveFailures: 0,
   maxRetries: 0,
+  maxConcurrentRuns: 1,
+  cancelInProgress: false,
+  commitStatusContext: null,
   createdBy: "user-1",
   userId: USER_ID,
   ownerTeamId: null,
@@ -61,6 +71,51 @@ describe("listAutomationsResponseSchema", () => {
     });
     expect(result.automations[0]!.maxRetries).toBe(0);
   });
+
+  it("reads an automation from a control plane that predates concurrency bounds as serialized", () => {
+    const { maxConcurrentRuns: _maxConcurrentRuns, ...legacy } = automation;
+    const result = listAutomationsResponseSchema.parse({
+      automations: [legacy],
+      hasMore: false,
+      nextCursor: null,
+    });
+    expect(result.automations[0]!.maxConcurrentRuns).toBe(DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS);
+  });
+
+  it("reads an automation from a control plane that predates cancel in progress as off", () => {
+    const { cancelInProgress: _cancelInProgress, ...legacy } = automation;
+    const result = listAutomationsResponseSchema.parse({
+      automations: [legacy],
+      hasMore: false,
+      nextCursor: null,
+    });
+    expect(result.automations[0]!.cancelInProgress).toBe(false);
+  });
+
+  it("reads an automation from a control plane that predates commit statuses as posting none", () => {
+    const { commitStatusContext: _commitStatusContext, ...legacy } = automation;
+    const result = listAutomationsResponseSchema.parse({
+      automations: [legacy],
+      hasMore: false,
+      nextCursor: null,
+    });
+    expect(result.automations[0]!.commitStatusContext).toBeNull();
+  });
+
+  it.each([createAutomationRequestSchema, updateAutomationRequestSchema])(
+    "trims commitStatusContext and bounds it to MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH",
+    (schema) => {
+      const parse = (commitStatusContext: unknown) =>
+        schema.safeParse({ name: "Review", instructions: "Run", commitStatusContext });
+      expect(parse(" open-inspect ").data?.commitStatusContext).toBe("open-inspect");
+      expect(parse(null).success).toBe(true);
+      expect(parse("x".repeat(MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH)).success).toBe(true);
+      expect(parse("x".repeat(MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH + 1)).success).toBe(
+        false
+      );
+      expect(parse("   ").success).toBe(false);
+    }
+  );
 
   it("reads an automation from a control plane that predates one-shot schedules", () => {
     const { scheduleOnceAt: _scheduleOnceAt, ...legacy } = automation;
@@ -176,6 +231,47 @@ describe("listAutomationsResponseSchema", () => {
         nextCursor: null,
       }).success
     ).toBe(false);
+  });
+});
+
+describe("automation sandbox timeout override", () => {
+  const create = (sandboxTimeoutMs: unknown) =>
+    createAutomationRequestSchema.safeParse({
+      name: "Long job",
+      instructions: "Run it",
+      sandboxTimeoutMs,
+    });
+
+  it("admits the bounds, null, and omission on create and update", () => {
+    expect(create(MIN_AUTOMATION_SANDBOX_TIMEOUT_MS).success).toBe(true);
+    expect(create(MAX_AUTOMATION_SANDBOX_TIMEOUT_MS).success).toBe(true);
+    expect(create(null).success).toBe(true);
+    expect(create(undefined).success).toBe(true);
+    expect(updateAutomationRequestSchema.safeParse({ sandboxTimeoutMs: null }).success).toBe(true);
+    expect(updateAutomationRequestSchema.safeParse({ sandboxTimeoutMs: 3_600_000 }).success).toBe(
+      true
+    );
+  });
+
+  it("refuses values outside the bounds or off the whole-second grid", () => {
+    expect(create(MIN_AUTOMATION_SANDBOX_TIMEOUT_MS - 1000).success).toBe(false);
+    expect(create(MAX_AUTOMATION_SANDBOX_TIMEOUT_MS + 1000).success).toBe(false);
+    expect(create(MIN_AUTOMATION_SANDBOX_TIMEOUT_MS + 1).success).toBe(false);
+    expect(create("3600000").success).toBe(false);
+  });
+
+  it("stays above the default final-snapshot buffer", () => {
+    expect(MIN_AUTOMATION_SANDBOX_TIMEOUT_MS).toBeGreaterThan(DEFAULT_FINAL_SNAPSHOT_BUFFER_MS);
+  });
+
+  it("reads a response without the field as inheriting", () => {
+    const { sandboxTimeoutMs: _omitted, ...rest } = { ...automation, sandboxTimeoutMs: null };
+    const parsed = listAutomationsResponseSchema.parse({
+      automations: [rest],
+      hasMore: false,
+      nextCursor: null,
+    });
+    expect(parsed.automations[0].sandboxTimeoutMs).toBeNull();
   });
 });
 
@@ -315,6 +411,19 @@ describe("automation request boundary contracts", () => {
     }
   );
 
+  it.each([createAutomationRequestSchema, updateAutomationRequestSchema])(
+    "bounds maxConcurrentRuns to whole numbers from 1 to MAX_AUTOMATION_CONCURRENT_RUNS",
+    (schema) => {
+      const parse = (maxConcurrentRuns: unknown) =>
+        schema.safeParse({ name: "Daily sync", instructions: "Run", maxConcurrentRuns });
+      expect(parse(1).success).toBe(true);
+      expect(parse(MAX_AUTOMATION_CONCURRENT_RUNS).success).toBe(true);
+      expect(parse(MAX_AUTOMATION_CONCURRENT_RUNS + 1).success).toBe(false);
+      expect(parse(0).success).toBe(false);
+      expect(parse(2.5).success).toBe(false);
+    }
+  );
+
   it("accepts null to clear trigger config on update", () => {
     expect(updateAutomationRequestSchema.parse({ triggerConfig: null })).toEqual({
       triggerConfig: null,
@@ -340,18 +449,53 @@ describe("automation request boundary contracts", () => {
 });
 
 describe("validateAutomationTargetCounts", () => {
-  it("keeps repository-scoped triggers bound to one repository", () => {
+  it("allows one or more repositories and no environments for GitHub events", () => {
     expect(validateAutomationTargetCounts("github_event", 0, 0)).toBe(
-      "Repository-scoped triggers require exactly one repository"
+      "GitHub event triggers require at least one repository"
     );
     expect(validateAutomationTargetCounts("github_event", 1, 1)).toBe(
       "Repository-scoped triggers cannot target environments"
     );
     expect(validateAutomationTargetCounts("github_event", 1, 0)).toBeNull();
+    expect(validateAutomationTargetCounts("github_event", 2, 0)).toBeNull();
+    expect(validateAutomationTargetCounts("github_event", 10, 0)).toBeNull();
   });
 
-  it("allows fan-out only for schedules", () => {
+  it("lets a GitHub event watch far more repositories than a schedule fans out across", () => {
+    expect(validateAutomationTargetCounts("github_event", 11, 0)).toBeNull();
+    expect(
+      validateAutomationTargetCounts("github_event", MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES, 0)
+    ).toBeNull();
+    expect(
+      validateAutomationTargetCounts(
+        "github_event",
+        MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES + 1,
+        0
+      )
+    ).toBe(`At most ${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES} repositories`);
+    expect(validateAutomationTargetCounts("schedule", 11, 0)).toBe(
+      "At most 10 repositories and environments combined"
+    );
+  });
+
+  it("keeps linear_event bound to exactly one repository", () => {
+    expect(validateAutomationTargetCounts("linear_event", 0, 0)).toBe(
+      "Repository-scoped triggers require exactly one repository"
+    );
+    expect(validateAutomationTargetCounts("linear_event", 1, 1)).toBe(
+      "Repository-scoped triggers cannot target environments"
+    );
+    expect(validateAutomationTargetCounts("linear_event", 2, 0)).toBe(
+      "Multi-repository selections require a schedule or GitHub event trigger"
+    );
+    expect(validateAutomationTargetCounts("linear_event", 1, 0)).toBeNull();
+  });
+
+  it("allows fan-out across repositories and environments only for schedules", () => {
     expect(validateAutomationTargetCounts("webhook", 2, 0)).toBe(
+      "Multi-repository selections require a schedule or GitHub event trigger"
+    );
+    expect(validateAutomationTargetCounts("webhook", 1, 1)).toBe(
       "Multi-target selections require a schedule trigger"
     );
     expect(validateAutomationTargetCounts("schedule", 2, 1)).toBeNull();

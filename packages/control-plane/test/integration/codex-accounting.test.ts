@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, expect, it } from "vitest";
 import type { SessionSnapshot } from "@open-inspect/shared/types/server-messages";
 import { initNamedSession, queryDO, seedMessage, waitForSandboxStatus } from "./helpers";
@@ -5,7 +6,7 @@ import { initNamedSession, queryDO, seedMessage, waitForSandboxStatus } from "./
 async function initCodexSession() {
   const { stub } = await initNamedSession(`codex-accounting-${crypto.randomUUID()}`, {
     harness: "codex",
-    model: "openai/gpt-6.2-sol",
+    model: TEST_MODELS.codex,
     sandboxSettings: { maxSessionCostUsd: 5 },
   });
   // Let the spawn attempt settle so a budget stop cannot race it.
@@ -55,6 +56,9 @@ describe("codex accounting", () => {
 
     expect(await queryDO(stub, "SELECT total_cost, budget_exhausted FROM session")).toEqual([
       { total_cost: 1.25, budget_exhausted: 0 },
+    ]);
+    expect(await queryDO(stub, "SELECT cost_usd FROM session_cost_daily")).toEqual([
+      { cost_usd: 1.25 },
     ]);
     const trace = await traceUsage();
     expect(trace.usage).toHaveLength(1);

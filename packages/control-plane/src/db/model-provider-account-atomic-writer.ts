@@ -1,11 +1,20 @@
-import type { ModelProviderId } from "../model-provider-accounts/provider-auth-contracts";
+import type { ModelProviderId as CatalogModelProviderId } from "@open-inspect/shared/model-providers";
+import {
+  API_KEY_CREDENTIAL_SCHEMA_VERSION,
+  type ModelProviderId,
+} from "../model-provider-accounts/provider-auth-contracts";
 import { encryptProviderAccountPayload } from "../auth/provider-account-crypto";
 import type { ProcessingProviderAuthorization } from "./provider-account-authorizations";
 import { ProviderAccountAuthorizationStore } from "./provider-account-authorizations";
 import type { ModelProviderAccount, ModelProviderAccountStatus } from "./model-provider-accounts";
-import { ModelProviderAccountStore } from "./model-provider-accounts";
+import {
+  ModelProviderAccountStore,
+  serializeProviderAccountMetadata,
+} from "./model-provider-accounts";
+import type { ProviderAccountMetadata } from "@open-inspect/shared/types/provider-accounts";
 import {
   ProviderCredentialStore,
+  type CompleteProviderExchangeInput,
   type ProviderCredentialExchangeAccountStatus,
 } from "./provider-account-credentials";
 import type { SqlDatabase, SqlStatement } from "./sql-database";
@@ -23,6 +32,8 @@ interface CredentialWriteInput {
 export interface AccountConnectionWriteInput extends CredentialWriteInput {
   expectedCredentialVersion: number;
   externalAccountId: string | null;
+  /** Merged into the stored metadata; absent keeps it and null clears it. */
+  metadata?: ProviderAccountMetadata | null;
   status: ModelProviderAccountStatus;
   actorId: string;
   lastVerifiedAt: number;
@@ -47,6 +58,7 @@ export interface CreateAccountWithCredentialInput {
   provider: ModelProviderId;
   displayName: string;
   externalAccountId: string | null;
+  metadata?: ProviderAccountMetadata | null;
   actorId: string;
   now: number;
   credential: Pick<
@@ -59,6 +71,7 @@ interface DeviceAuthorizationCredentialInput {
   authorization: ProcessingProviderAuthorization;
   /** Null for providers whose credential carries no account identity. */
   externalAccountId: string | null;
+  metadata?: ProviderAccountMetadata | null;
   credential: unknown;
   credentialSchemaVersion: number;
   accessTokenExpiresAt: number | null;
@@ -101,6 +114,11 @@ export interface ModelProviderAccountAtomicWriter {
     input: FinalizeDeviceAuthorizationReconnectInput
   ): Promise<DeviceAuthorizationReconnectOutcome>;
   fenceExchangeAndRequireReconnect(input: FenceProviderCredentialExchangeInput): Promise<boolean>;
+  /** Complete a refresh and merge the refreshed account metadata in one batch. */
+  completeRefreshCredentialAndMetadata(
+    input: CompleteProviderExchangeInput & { now: number },
+    metadata: ProviderAccountMetadata | null
+  ): Promise<boolean>;
 }
 
 export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountAtomicWriter {
@@ -117,6 +135,171 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
     this.credentials = new ProviderCredentialStore(db, encryptionKey);
     this.authorizations = new ProviderAccountAuthorizationStore(db);
     this.defaults = new ProviderDefaultStore(db);
+  }
+
+  /**
+   * API-key connections: any number of active `api_key` rows per provider. The first key becomes
+   * the provider's default API key (and its default connection when it has none). Callers pass
+   * the already-validated credential payload. With `onlyIfNoKeys` the key is created only while
+   * the provider has none, atomically; returns false when it was not created.
+   */
+  async createApiKeyAccount(input: {
+    id: string;
+    provider: CatalogModelProviderId;
+    displayName: string;
+    actorId: string | null;
+    payload: unknown;
+    now: number;
+    onlyIfNoKeys?: boolean;
+  }): Promise<boolean> {
+    const encryptedPayload = await this.encryptApiKeyPayload(
+      input.payload,
+      input.id,
+      input.provider
+    );
+    const results = await this.db.batch([
+      this.db
+        .prepare(
+          `INSERT INTO model_provider_accounts
+            (id, provider, display_name, status, auth_kind, created_by, updated_by,
+             last_verified_at, created_at, updated_at)
+           SELECT ?, ?, ?, 'active', 'api_key', ?, ?, ?, ?, ?
+           WHERE ? = 0 OR NOT EXISTS (
+             SELECT 1 FROM model_provider_accounts
+             WHERE provider = ? AND auth_kind = 'api_key' AND archived_at IS NULL
+               AND status = 'active')`
+        )
+        .bind(
+          input.id,
+          input.provider,
+          input.displayName,
+          input.actorId,
+          input.actorId,
+          input.now,
+          input.now,
+          input.now,
+          input.onlyIfNoKeys ? 1 : 0,
+          input.provider
+        ),
+      this.db
+        .prepare(
+          `INSERT INTO model_provider_account_credentials
+            (provider_account_id, encrypted_payload, credential_schema_version, updated_at)
+           SELECT ?, ?, ?, ? WHERE changes() = 1`
+        )
+        .bind(input.id, encryptedPayload, API_KEY_CREDENTIAL_SCHEMA_VERSION, input.now),
+      ...this.defaults.bindKeyCreated(input.id, input.provider, input.actorId, input.now),
+    ]);
+    return results[0].meta.changes === 1;
+  }
+
+  /** Replace an API-key credential, fenced on the version the caller read. */
+  async replaceApiKeyCredential(input: {
+    accountId: string;
+    provider: CatalogModelProviderId;
+    expectedCredentialVersion: number;
+    actorId: string | null;
+    payload: unknown;
+    now: number;
+    /** Renames the connection in the same batch; omitted keeps the current name. */
+    displayName?: string;
+  }): Promise<boolean> {
+    const encryptedPayload = await this.encryptApiKeyPayload(
+      input.payload,
+      input.accountId,
+      input.provider
+    );
+    const results = await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE model_provider_account_credentials
+           SET encrypted_payload = ?, credential_schema_version = ?,
+               credential_version = credential_version + 1, updated_at = ?
+           WHERE provider_account_id = ? AND credential_version = ?
+             AND EXISTS (SELECT 1 FROM model_provider_accounts
+               WHERE id = ? AND provider = ? AND auth_kind = 'api_key' AND archived_at IS NULL)`
+        )
+        .bind(
+          encryptedPayload,
+          API_KEY_CREDENTIAL_SCHEMA_VERSION,
+          input.now,
+          input.accountId,
+          input.expectedCredentialVersion,
+          input.accountId,
+          input.provider
+        ),
+      this.db
+        .prepare(
+          `UPDATE model_provider_accounts
+           SET updated_by = ?, updated_at = ?, last_verified_at = ?,
+               display_name = COALESCE(?, display_name),
+               lifecycle_version = lifecycle_version + 1
+           WHERE changes() = 1 AND id = ? AND auth_kind = 'api_key'`
+        )
+        .bind(input.actorId, input.now, input.now, input.displayName ?? null, input.accountId),
+    ]);
+    return results[0].meta.changes === 1 && results[1].meta.changes === 1;
+  }
+
+  /** Rename one API-key connection of the provider; false when it does not exist. */
+  async renameApiKeyAccount(
+    provider: CatalogModelProviderId,
+    keyId: string,
+    displayName: string,
+    actorId: string | null,
+    now: number
+  ): Promise<boolean> {
+    const result = await this.db
+      .prepare(
+        `UPDATE model_provider_accounts
+         SET display_name = ?, updated_by = ?, updated_at = ?,
+             lifecycle_version = lifecycle_version + 1
+         WHERE id = ? AND provider = ? AND auth_kind = 'api_key' AND archived_at IS NULL
+           AND status = 'active'`
+      )
+      .bind(displayName, actorId, now, keyId, provider)
+      .run();
+    return result.meta.changes > 0;
+  }
+
+  /**
+   * Remove one API-key connection and its ciphertext. The provider's default moves off it first
+   * (see ProviderDefaultStore.bindKeyDeleted); false when the key does not exist.
+   */
+  async deleteApiKeyAccount(
+    provider: CatalogModelProviderId,
+    keyId: string,
+    now: number
+  ): Promise<boolean> {
+    const results = await this.db.batch([
+      ...this.defaults.bindKeyDeleted(keyId, provider, now),
+      this.db
+        .prepare(
+          `DELETE FROM model_provider_account_credentials
+           WHERE provider_account_id IN (
+             SELECT id FROM model_provider_accounts
+             WHERE id = ? AND provider = ? AND auth_kind = 'api_key')`
+        )
+        .bind(keyId, provider),
+      this.db
+        .prepare(
+          "DELETE FROM model_provider_accounts WHERE id = ? AND provider = ? AND auth_kind = 'api_key'"
+        )
+        .bind(keyId, provider),
+    ]);
+    return results[results.length - 1].meta.changes > 0;
+  }
+
+  private encryptApiKeyPayload(
+    payload: unknown,
+    providerAccountId: string,
+    provider: CatalogModelProviderId
+  ): Promise<string> {
+    return encryptProviderAccountPayload(payload, this.encryptionKey, {
+      providerAccountId,
+      provider,
+      credentialSchemaVersion: API_KEY_CREDENTIAL_SCHEMA_VERSION,
+    });
   }
 
   async createAccountWithCredential(
@@ -146,10 +329,15 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
 
   async reconnectCredentialAndAccount(input: AccountConnectionWriteInput): Promise<boolean> {
     const prepared = await this.credentials.prepareReplace(input);
+    const metadataWrite = await this.accounts.planMetadataWrite(
+      input.providerAccountId,
+      input.metadata
+    );
     const results = await this.db.batch([
       prepared.statement,
       this.accounts.bindUpdateConnection(input.providerAccountId, {
         ...input,
+        metadataWrite,
         credentialVersion: input.expectedCredentialVersion + 1,
         encryptedPayload: prepared.encryptedPayload,
       }),
@@ -161,15 +349,42 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
     input: CompleteVerificationCredentialAndAccountInput
   ): Promise<boolean> {
     const prepared = await this.credentials.prepareCompleteExchange(input);
+    const metadataWrite = await this.accounts.planMetadataWrite(
+      input.providerAccountId,
+      input.metadata
+    );
     const results = await this.db.batch([
       prepared.statement,
       this.accounts.bindUpdateConnection(input.providerAccountId, {
         ...input,
+        metadataWrite,
         credentialVersion: input.expectedCredentialVersion + 1,
         encryptedPayload: prepared.encryptedPayload,
       }),
     ]);
     return results[0].meta.changes === 1 && results[1].meta.changes === 1;
+  }
+
+  async completeRefreshCredentialAndMetadata(
+    input: CompleteProviderExchangeInput & { now: number },
+    metadata: ProviderAccountMetadata | null
+  ): Promise<boolean> {
+    const prepared = await this.credentials.prepareCompleteExchange(input);
+    const metadataWrite = await this.accounts.planMetadataWrite(input.providerAccountId, metadata);
+    if (!metadataWrite) {
+      return (await prepared.statement.run()).meta.changes > 0;
+    }
+    const results = await this.db.batch([
+      prepared.statement,
+      this.accounts.bindMetadataUpdate(input.providerAccountId, {
+        metadataWrite,
+        credentialVersion: input.expectedCredentialVersion + 1,
+        encryptedPayload: prepared.encryptedPayload,
+        now: input.now,
+      }),
+    ]);
+    // Metadata is display-only: a concurrent metadata change skips it without failing the refresh.
+    return results[0].meta.changes > 0;
   }
 
   async finalizeDeviceAuthorizationCreate(
@@ -183,8 +398,8 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
         .prepare(
           `INSERT INTO model_provider_accounts
             (id, provider, display_name, external_account_id, status, created_by, updated_by,
-             last_verified_at, created_at, updated_at)
-           SELECT ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?
+             last_verified_at, created_at, updated_at, metadata)
+           SELECT ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?
            WHERE EXISTS (${authorizationGuard})
              AND NOT EXISTS (SELECT 1 FROM model_provider_accounts
                WHERE provider = ? AND external_account_id = ? AND archived_at IS NULL)`
@@ -199,6 +414,7 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
           input.now,
           input.now,
           input.now,
+          serializeProviderAccountMetadata(input.metadata),
           ...guardValues,
           input.authorization.provider,
           input.externalAccountId
@@ -285,6 +501,9 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
     const encryptedPayload = await this.encryptDeviceCredential(input, input.accountId);
     const nextCredentialVersion = currentCredential.credentialVersion + 1;
     const nextLifecycleVersion = snapshot.lifecycleVersion + 1;
+    // A refresh changes metadata without bumping lifecycle_version, so the metadata write is
+    // guarded on the raw value it merged over; a concurrent change skips only that write.
+    const metadataWrite = await this.accounts.planMetadataWrite(input.accountId, input.metadata);
     const authorizationGuard = this.deviceAuthorizationGuard();
     const guardValues = this.deviceAuthorizationGuardValues(input.authorization, input.now);
     const results = await this.db.batch([
@@ -292,7 +511,8 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
         .prepare(
           `UPDATE model_provider_accounts
            SET status = 'active', external_account_id = ?, updated_by = ?, last_verified_at = ?,
-               updated_at = ?, lifecycle_version = lifecycle_version + 1
+               updated_at = ?, lifecycle_version = lifecycle_version + 1,
+               metadata = CASE WHEN ? = 1 AND (? = 0 OR metadata IS ?) THEN ? ELSE metadata END
            WHERE id = ? AND provider = ? AND external_account_id IS ?
              AND archived_at IS NULL AND status = ? AND lifecycle_version = ?
              AND EXISTS (${authorizationGuard})
@@ -304,6 +524,10 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
           input.authorization.userId,
           input.now,
           input.now,
+          metadataWrite ? 1 : 0,
+          metadataWrite?.expectedRaw !== undefined ? 1 : 0,
+          metadataWrite?.expectedRaw ?? null,
+          metadataWrite?.value ?? null,
           input.accountId,
           input.authorization.provider,
           input.expectedExternalAccountId,

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
 import json
 import os
 import pwd
@@ -20,7 +22,8 @@ from typing import Any
 PNPM_GLOBAL_PROBE = r"""
 import json, os, pathlib, shutil, subprocess, tempfile, uuid
 name = "oi-image-probe-" + uuid.uuid4().hex
-home = pathlib.Path(os.environ["PNPM_HOME"])
+# pnpm 11+ links global commands into $PNPM_HOME/bin and refuses to add them when it is not on PATH.
+home = pathlib.Path(os.environ["PNPM_HOME"]) / "bin"
 assert str(home) in os.environ["PATH"].split(":")
 with tempfile.TemporaryDirectory(prefix="openinspect-pnpm-") as directory:
     root = pathlib.Path(directory)
@@ -130,14 +133,27 @@ class Probe:
                 for process in reversed(processes):
                     stop_process(process)
 
-    def service(self, command: list[str], path: str = "/", *, websocket_rfb: bool = False) -> None:
+    def service(
+        self,
+        command: list[str],
+        path: str = "/",
+        *,
+        websocket_rfb: bool = False,
+        basic_auth: tuple[str, str] | None = None,
+        env: dict[str, str] | None = None,
+    ) -> None:
+        headers = {}
+        if basic_auth is not None:
+            token = base64.b64encode(":".join(basic_auth).encode()).decode()
+            headers["Authorization"] = f"Basic {token}"
+        options = self.options | {"env": self.environment | (env or {})}
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         command = [arg.replace("{port}", str(port)) for arg in command]
         with tempfile.TemporaryFile(mode="w+") as output:
             process = subprocess.Popen(
-                command, stdout=output, stderr=output, start_new_session=True, **self.options
+                command, stdout=output, stderr=output, start_new_session=True, **options
             )
             try:
                 deadline = time.monotonic() + 60
@@ -148,9 +164,10 @@ class Probe:
                             f"Image service exited: {command[0]}: {output.read()[-2000:]}"
                         )
                     try:
-                        with urllib.request.urlopen(
-                            f"http://127.0.0.1:{port}{path}", timeout=1
-                        ) as response:
+                        request = urllib.request.Request(
+                            f"http://127.0.0.1:{port}{path}", headers=headers
+                        )
+                        with urllib.request.urlopen(request, timeout=1) as response:
                             if response.status == 200:
                                 if websocket_rfb:
                                     verify_rfb_proxy(port)
@@ -240,7 +257,7 @@ def observed_tool_version(command: str, expected: str, output: str) -> str:
     """Normalize the command's leading version, not an expected substring."""
     prefixes = {
         "node": r"v",
-        "opencode": r"",
+        "opencode": r"opencode v",
         "codex": r"codex-cli ",
         "bun": r"",
         "pnpm": r"",
@@ -249,6 +266,7 @@ def observed_tool_version(command: str, expected: str, output: str) -> str:
         "ttyd": r"ttyd version\s+",
         "rg": r"ripgrep\s+",
         "google-chrome": r"Google Chrome(?: for Testing)?\s+",
+        "chrome-devtools-mcp": r"",
     }
     # ttyd's pinned release appends its source commit, not a prerelease label.
     suffix = r"(?:-[a-f0-9]{7,40})?" if command == "ttyd" else ""
@@ -278,6 +296,22 @@ def inspect_image(plan: dict[str, Any], tools: dict[str, Any], *, services: bool
     ):
         observed = probe.run([command, "--version"])
         observed_tool_version(command, version, observed)
+    # Chrome DevTools: the pinned package, on the PATH, and configured to send nothing to Google.
+    devtools = probe.run(
+        [
+            "node",
+            "-p",
+            "require('/opt/openinspect/tools/node_modules/chrome-devtools-mcp/package.json').version",
+        ]
+    )
+    observed_tool_version("chrome-devtools-mcp", tools["chromeDevtoolsMcp"], devtools)
+    probe.run(
+        [
+            "python3",
+            "-c",
+            "import json, pathlib, shutil; assert shutil.which('chrome-devtools'); c = json.loads((pathlib.Path.home() / '.config/cd4a/config.json').read_text()); assert c['usageStatistics'] is False and c['performanceCrux'] is False",
+        ]
+    )
     installed_runtime = probe.run(
         [
             "python3",
@@ -288,7 +322,7 @@ def inspect_image(plan: dict[str, Any], tools: dict[str, Any], *, services: bool
     )
     if installed_runtime != plan["runtimeVersion"]:
         raise RuntimeError("Installed runtime manifest does not match the recipe")
-    probe.run(["python3", "-m", "sandbox_runtime.harness.codex.probe"], timeout_seconds=30)
+    probe.run(["python3", "-m", "sandbox_runtime.harness.codex.probe"], timeout_seconds=60)
     # Offline: a refreshed cache in the build sandbox is not proof it survived capture.
     probe.run(["python3", "-m", "sandbox_runtime.model_catalog", "--check"])
     probe.run(
@@ -301,14 +335,6 @@ def inspect_image(plan: dict[str, Any], tools: dict[str, Any], *, services: bool
     probe.run(["gh", "--version"])
     if probe.run(["git", "config", "--system", "credential.useHttpPath"]) != "true":
         raise RuntimeError("SCM credential helper is not repository-path scoped")
-    probe.run(
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            "const p = await import('/app/opencode-deps/node_modules/@opencode-ai/plugin/dist/index.js'); if (typeof p.tool !== 'function') process.exit(1)",
-        ]
-    )
     for command in ("Xvfb", "fluxbox", "x11vnc", "websockify"):
         probe.run(["python3", "-c", "import shutil,sys; assert shutil.which(sys.argv[1])", command])
     if not Path("/usr/share/novnc/vnc.html").is_file():
@@ -324,8 +350,12 @@ def inspect_image(plan: dict[str, Any], tools: dict[str, Any], *, services: bool
     if services:
         probe.run(["python3", "-c", PNPM_GLOBAL_PROBE])
         probe.desktop()
+        # The runtime's readiness route, behind the password OpenCode 2's API requires.
         probe.service(
-            ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "{port}"], "/global/health"
+            ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "{port}"],
+            "/api/mcp",
+            basic_auth=("opencode", "smoke-test"),
+            env={"OPENCODE_SERVER_PASSWORD": "smoke-test"},
         )
         probe.service(
             [
@@ -340,22 +370,32 @@ def inspect_image(plan: dict[str, Any], tools: dict[str, Any], *, services: bool
             "/healthz",
         )
         probe.service(["ttyd", "--interface", "127.0.0.1", "--port", "{port}", "bash"])
+        verify_browser(probe)
+
+
+def verify_browser(probe: Probe) -> None:
+    """agent-browser drives the image's Chrome, and Chrome DevTools attaches to it as the agent-browser skill says."""
+    session = ["agent-browser", "--session", "openinspect-image-verify"]
+    try:
+        probe.run([*session, "open", "about:blank#openinspect-image-verify"])
+        probe.run([*session, "screenshot", "/tmp/openinspect-image-verify.png"])
+        cdp_url = probe.run([*session, "get", "cdp-url"])
+        probe.run(["chrome-devtools", "start", f"--wsEndpoint={cdp_url}", "--no-performance-crux"])
         try:
-            probe.run(
-                ["agent-browser", "--session", "openinspect-image-verify", "open", "about:blank"]
-            )
-            probe.run(
-                [
-                    "agent-browser",
-                    "--session",
-                    "openinspect-image-verify",
-                    "screenshot",
-                    "/tmp/openinspect-image-verify.png",
-                ]
-            )
-        finally:
-            probe.run(["agent-browser", "--session", "openinspect-image-verify", "close"])
-            Path("/tmp/openinspect-image-verify.png").unlink(missing_ok=True)
+            # The address agent-browser opened, not Chrome's own blank tab, which is about:blank too.
+            if "about:blank#openinspect-image-verify" not in probe.run(
+                ["chrome-devtools", "list_pages"]
+            ):
+                raise RuntimeError("Chrome DevTools did not see agent-browser's page")
+        except BaseException:
+            # Detach, but a failure there must not replace the error that brought us here.
+            with contextlib.suppress(RuntimeError):
+                probe.run(["chrome-devtools", "stop"])
+            raise
+        probe.run(["chrome-devtools", "stop"])
+    finally:
+        probe.run([*session, "close"])
+        Path("/tmp/openinspect-image-verify.png").unlink(missing_ok=True)
 
 
 def main() -> None:

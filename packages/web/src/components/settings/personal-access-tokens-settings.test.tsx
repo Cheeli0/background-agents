@@ -122,6 +122,15 @@ const TOKEN: PersonalAccessToken = {
   createdAt: Date.now() - DAY_MS,
   lastUsedAt: null,
   expiresAt: Date.now() + 29 * DAY_MS,
+  oauthClientId: null,
+};
+/** A token an app received by signing in, named as consent names it: what the app calls itself. */
+const APP_TOKEN: PersonalAccessToken = {
+  ...TOKEN,
+  id: "token-2",
+  name: "Claude Code (claude.ai)",
+  displayPrefix: "oi_pat_d4e5f6",
+  oauthClientId: "https://claude.ai/oauth/claude-code-client-metadata",
 };
 
 describe("PersonalAccessTokensSettings", () => {
@@ -191,6 +200,20 @@ describe("PersonalAccessTokensSettings", () => {
     expect(screen.getByLabelText("Read skills")).toBeChecked();
     await user.click(screen.getByLabelText("Read skills"));
     expect(screen.getByLabelText("Manage skills")).not.toBeChecked();
+  });
+
+  it("grants session lifecycle only together with reading sessions, and says so", async () => {
+    hooks.permissions = ["sessions.read", "sessions.lifecycle"];
+    const user = userEvent.setup();
+    render(<PersonalAccessTokensSettings />);
+    await user.click(screen.getByRole("button", { name: /New token/ }));
+
+    const lifecycle = screen.getByLabelText("Manage session lifecycle");
+    expect(lifecycle).toHaveAccessibleDescription(/Includes Read sessions\./);
+    await user.click(lifecycle);
+    expect(screen.getByLabelText("Read sessions")).toBeChecked();
+    await user.click(screen.getByLabelText("Read sessions"));
+    expect(lifecycle).not.toBeChecked();
   });
 
   it("does not offer skill management to a user who cannot read skills", async () => {
@@ -438,11 +461,68 @@ describe("PersonalAccessTokensSettings", () => {
 
     await user.click(screen.getByRole("button", { name: "Revoke Work laptop" }));
     expect(hooks.revoke).not.toHaveBeenCalled();
-    await user.click(
-      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Revoke" })
-    );
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(
+      dialog.getByText(
+        "Work laptop stops working immediately. Anything using it will need a new token."
+      )
+    ).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Revoke" }));
 
     await waitFor(() => expect(hooks.revoke).toHaveBeenCalledWith("token-1"));
     expect(hooks.mutate).toHaveBeenCalled();
+  });
+
+  it("marks a token issued to an app with the app's host, not its own name", () => {
+    hooks.tokens = [TOKEN, { ...APP_TOKEN, name: "Definitely Claude" }];
+    render(<PersonalAccessTokensSettings />);
+
+    const list = within(screen.getByRole("list", { name: "Access tokens" }));
+    const marked = list.getAllByText(/^Issued to/);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toHaveTextContent("Issued to claude.ai");
+    expect(marked[0]).toHaveAttribute("title", APP_TOKEN.oauthClientId);
+  });
+
+  it("says whatever uses an app's token must sign in again, and revokes it", async () => {
+    hooks.tokens = [APP_TOKEN];
+    hooks.revoke.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<PersonalAccessTokensSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Revoke Claude Code (claude.ai)" }));
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(
+      dialog.getByText(
+        "Claude Code (claude.ai) stops working immediately. Whatever is using it will need to sign in again."
+      )
+    ).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(hooks.revoke).toHaveBeenCalledWith("token-2"));
+  });
+
+  it("offers the MCP server's URL while MCP clients are allowed, and copies it", async () => {
+    const user = userEvent.setup();
+    const expectedUrl = `${window.location.origin}/mcp`;
+    render(<PersonalAccessTokensSettings />);
+    expect(screen.getByTestId("hosted-mcp-hint")).toHaveTextContent(
+      `To connect an MCP client, add ${expectedUrl} and sign in when it asks, or send it a token you create here.`
+    );
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.stubGlobal("isSecureContext", true);
+    await user.click(screen.getByRole("button", { name: "Copy MCP server URL" }));
+    expect(writeText).toHaveBeenCalledWith(expectedUrl);
+    vi.stubGlobal("isSecureContext", false);
+  });
+
+  it.each([
+    ["MCP clients are turned off", { ...OPEN_POLICY, mcpEnabled: false }],
+    ["tokens are turned off", { ...OPEN_POLICY, enabled: false }],
+  ])("does not offer the MCP server's URL while %s", (_label, policy) => {
+    hooks.policy = policy;
+    render(<PersonalAccessTokensSettings />);
+    expect(screen.queryByTestId("hosted-mcp-hint")).not.toBeInTheDocument();
   });
 });

@@ -30,6 +30,8 @@ SNAPSHOT_RESERVE_FRACTION = 0.25
 # and fixed; they are never exposed and have no env override.
 CODE_SERVER_PORT = 8080
 OPENCODE_PORT = 4096
+# Localhost-only stub LLM behind the ``noop`` provider; never exposed.
+NOOP_LLM_PORT = 4097
 TTYD_PORT = 7681
 TTYD_PROXY_PORT = 7680
 NOVNC_PORT = 6080
@@ -102,10 +104,9 @@ def runtime_state_dir(default: str | Path, environment: Mapping[str, str] | None
 
 # Canonical repository manifest written by the supervisor before any child
 # process starts, rewritten on every boot. Consumed by the bridge (push
-# targeting) and the JS create-pull-request tool so the /workspace checkout
+# targeting) and the create-pull-request tool so the /workspace checkout
 # layout has a single authority. JSON: {"repositories": [{owner, name, branch,
-# path, baseSha?}]}. plugins/inspect-plugin.js derives the same path from
-# STATE_DIR_ENV_VAR and REPO_MANIFEST_FILE_NAME.
+# path, baseSha?}]}.
 REPO_MANIFEST_FILE_PATH = str(runtime_state_dir("/tmp") / REPO_MANIFEST_FILE_NAME)
 
 # Supervisor-to-bridge decisions only; no credentials.

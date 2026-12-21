@@ -6,6 +6,7 @@
  * test/integration/automation-invocations.test.ts.
  */
 
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createTestBackgroundTasks } from "../background-tasks.test-support";
 import type { Env } from "../types";
@@ -22,6 +23,21 @@ import type { EffectiveAuthorization } from "@open-inspect/shared/rbac";
 import type * as SessionAdmissionModule from "../authorization/session-admission";
 import type { ManualTriggerRequester } from "./contracts";
 import type { GitHubEnrichment } from "../session/identity";
+
+// Every provider counts as connected unless a test says otherwise.
+const connectionStatusMocks = vi.hoisted(() => ({
+  getProviderConnections: vi.fn(async () =>
+    (await import("@open-inspect/shared/model-providers")).MODEL_PROVIDERS.map((provider) => ({
+      id: provider.id,
+      apiKey: true,
+      subscription: false,
+    }))
+  ),
+}));
+vi.mock("../model-providers/connection-status", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getProviderConnections: connectionStatusMocks.getProviderConnections,
+}));
 
 /** A person firing from the browser, with only their live role bounding the run. */
 function asPerson(
@@ -178,8 +194,8 @@ let capturedInvocationParams: Array<{ children: Array<Record<string, unknown>> }
 function createMockStore() {
   return {
     getOverdueAutomations: vi.fn().mockResolvedValue([]),
-    getActiveRunForAutomation: vi.fn().mockResolvedValue(null),
     getActiveRunForKey: vi.fn().mockResolvedValue(null),
+    isAtConcurrencyLimit: vi.fn().mockResolvedValue(false),
     getLatestContinuableRun: vi.fn().mockResolvedValue(null),
     getSessionRunsForContinuityKey: vi.fn().mockResolvedValue([]),
     markRunFirstPromptQueued: vi.fn().mockResolvedValue(undefined),
@@ -214,6 +230,7 @@ function createMockStore() {
     updateRun: vi.fn().mockResolvedValue(true),
     claimRunSession: vi.fn().mockResolvedValue(true),
     setRunExecutionDeadline: vi.fn().mockResolvedValue(true),
+    isRunActiveForSession: vi.fn().mockResolvedValue(true),
     completeTimedOutRun: vi.fn().mockResolvedValue(false),
     getById: vi.fn().mockResolvedValue(null),
     getRunById: vi.fn().mockResolvedValue(null),
@@ -289,7 +306,10 @@ vi.mock("../db/user-store", () => ({
 
 vi.mock("../db/provider-account-defaults", () => ({
   ProviderDefaultStore: vi.fn().mockImplementation(function () {
-    return { get: vi.fn().mockResolvedValue(null) };
+    return {
+      get: vi.fn().mockResolvedValue(null),
+      lookup: vi.fn().mockResolvedValue({ default: null, legacyApiKeyOnly: false }),
+    };
   }),
 }));
 
@@ -490,7 +510,7 @@ const sampleAutomation = {
   schedule_cron: "0 9 * * *",
   schedule_once_at: null,
   schedule_tz: "UTC",
-  model: "anthropic/claude-sonnet-5-5",
+  model: TEST_MODELS.default,
   reasoning_effort: null,
   enabled: 1,
   next_run_at: now - 60000,
@@ -1473,10 +1493,7 @@ describe("Scheduler", () => {
 
     it("records an atomic childless skip when a run is active (concurrency guard)", async () => {
       mockStore.getOverdueAutomations.mockResolvedValue([sampleAutomation]);
-      mockStore.getActiveRunForAutomation.mockResolvedValue({
-        id: "existing-run",
-        status: "running",
-      });
+      mockStore.isAtConcurrencyLimit.mockResolvedValue(true);
 
       const scheduler = createScheduler();
       const result = await scheduler.tick();
@@ -2302,11 +2319,11 @@ describe("Scheduler", () => {
 
     it("rejects when active run exists, recording nothing", async () => {
       mockStore.getById.mockResolvedValue(sampleAutomation);
-      mockStore.getActiveRunForAutomation.mockResolvedValue({ id: "run-active" });
+      mockStore.isAtConcurrencyLimit.mockResolvedValue(true);
 
       const scheduler = createScheduler();
       await expect(scheduler.trigger("auto-1", asPerson("user-1"))).rejects.toThrow(
-        "An active run already exists"
+        "The automation is at its concurrent run limit"
       );
       expect(mockStore.insertSkippedInvocation).not.toHaveBeenCalled();
       expect(mockStore.insertInvocationGuarded).not.toHaveBeenCalled();
@@ -2330,7 +2347,7 @@ describe("Scheduler", () => {
 
     it("creates an invocation and launches runs on successful trigger", async () => {
       mockStore.getById.mockResolvedValue(sampleAutomation);
-      mockStore.getActiveRunForAutomation.mockResolvedValue(null);
+      mockStore.isAtConcurrencyLimit.mockResolvedValue(false);
       mockStore.getRepositoriesForAutomation.mockResolvedValue([repositoryRow("auto-1")]);
 
       const stub = createMockSessionStub();
@@ -2377,7 +2394,7 @@ describe("Scheduler", () => {
 
     it("records the requester's provenance and bounds admission and launch by its ceiling", async () => {
       mockStore.getById.mockResolvedValue(sampleAutomation);
-      mockStore.getActiveRunForAutomation.mockResolvedValue(null);
+      mockStore.isAtConcurrencyLimit.mockResolvedValue(false);
       mockStore.getRepositoriesForAutomation.mockResolvedValue([repositoryRow("auto-1")]);
       const permissionCeiling = [
         "automations.trigger.own",
@@ -2406,7 +2423,7 @@ describe("Scheduler", () => {
 
     it("rejects when every launch fails, still recording the failed children", async () => {
       mockStore.getById.mockResolvedValue(sampleAutomation);
-      mockStore.getActiveRunForAutomation.mockResolvedValue(null);
+      mockStore.isAtConcurrencyLimit.mockResolvedValue(false);
       mockStore.getRepositoriesForAutomation.mockResolvedValue([repositoryRow("auto-1")]);
       mockStore.updateRun.mockRejectedValue(new Error("D1 timeout"));
       mockStore.getInvocationRunAggregate.mockResolvedValue(

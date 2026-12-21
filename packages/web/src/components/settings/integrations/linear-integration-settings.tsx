@@ -10,6 +10,7 @@ import {
 import type { EnrichedRepository } from "@open-inspect/shared/types/repository-catalog";
 import {
   DEFAULT_LINEAR_UNBOUND_CHANNELS,
+  type IntegrationConfigurationStatus,
   type LinearBotGlobalSettings,
   type LinearBotSettings,
   type LinearGlobalConfig,
@@ -28,10 +29,16 @@ import {
   getHarnessReasoningConfig,
   getValidHarnessOrDefault,
   isValidHarnessReasoningEffort,
+  reconcileProviderSelectionsForHarness,
   type HarnessId,
 } from "@open-inspect/shared/harnesses";
+import type { ModelProviderSelections } from "@open-inspect/shared/types/provider-accounts";
 import { useEnabledModels } from "@/hooks/use-enabled-models";
-import { filterModelOptionsForHarness, shouldClearModelForHarness } from "@/lib/session-harness";
+import {
+  selectableModelOptionsForHarness,
+  shouldClearModelForHarness,
+} from "@/lib/session-harness";
+import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
 import { IntegrationSettingsSkeleton } from "./integration-settings-skeleton";
 import { SettingsCardSection } from "../settings-card-section";
@@ -62,6 +69,19 @@ import { HarnessSelect } from "./harness-select";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { AddRepositoryOverride } from "../add-repository-override";
 import { RepositoryScopeSelector } from "./repository-scope-selector";
+import { UnconnectedModelSelectItem } from "./unconnected-model-select-item";
+import { UNCONNECTED_DEFAULT_CONSEQUENCE } from "./model-reasoning-defaults-fields";
+import {
+  IntegrationProviderAuthFields,
+  providerSelectionsForHarness,
+  savedProviderSelections,
+} from "./integration-provider-auth-fields";
+import {
+  ClassificationModelField,
+  IntegrationNotConfiguredNotice,
+  seedSavedSettings,
+  settingsSaveValidationError,
+} from "./classification-model-field";
 
 const GLOBAL_SETTINGS_KEY = "/api/integration-settings/linear";
 const REPO_SETTINGS_KEY = "/api/integration-settings/linear/repos";
@@ -69,6 +89,8 @@ const INHERIT_MODEL_VALUE = "__inherit__";
 
 interface GlobalResponse {
   settings: LinearGlobalConfig | null;
+  /** Classification status; absent from older control planes or when it cannot be read. */
+  status?: IntegrationConfigurationStatus;
 }
 
 interface RepoSettingsEntry {
@@ -96,7 +118,8 @@ export function LinearIntegrationSettings() {
   const { data: repoSettingsData, isLoading: repoSettingsLoading } =
     useSWR<RepoListResponse>(REPO_SETTINGS_KEY);
   const { data: reposData } = useSWR<ReposResponse>("/api/repos");
-  const { enabledModelOptions } = useEnabledModels();
+  // Pickers offer only enabled models from connected providers.
+  const { enabledModelOptions, providerConnections, loading: modelsLoading } = useEnabledModels();
 
   if (globalLoading || repoSettingsLoading) {
     return <IntegrationSettingsSkeleton />;
@@ -113,6 +136,8 @@ export function LinearIntegrationSettings() {
         Configure model defaults, repository scope, and runtime behavior for Linear-triggered
         sessions.
       </p>
+
+      <IntegrationNotConfiguredNotice status={globalData?.status} />
 
       <SettingsCardSection
         title="Connection"
@@ -137,6 +162,8 @@ export function LinearIntegrationSettings() {
           canManageGlobal={canManageGlobal}
           availableRepos={availableRepos}
           enabledModelOptions={enabledModelOptions}
+          providerConnections={providerConnections}
+          modelsLoading={modelsLoading}
         />
       </fieldset>
 
@@ -149,6 +176,7 @@ export function LinearIntegrationSettings() {
             overrides={repoOverrides}
             availableRepos={availableRepos}
             enabledModelOptions={enabledModelOptions}
+            providerConnections={providerConnections}
             inheritedHarness={getValidHarnessOrDefault(settings?.defaults?.harness)}
             inheritedModel={settings?.defaults?.model}
             inheritedReasoningEffort={settings?.defaults?.reasoningEffort}
@@ -164,17 +192,25 @@ function GlobalSettingsSection({
   canManageGlobal,
   availableRepos,
   enabledModelOptions,
+  providerConnections,
+  modelsLoading = false,
 }: {
   settings: LinearGlobalConfig | null | undefined;
   canManageGlobal: boolean;
   availableRepos: EnrichedRepository[];
+  /** Every enabled model; pickers filter them by harness and provider connection. */
   enabledModelOptions: ModelCategory[];
+  providerConnections?: readonly ProviderConnection[];
+  modelsLoading?: boolean;
 }) {
   const [harness, setHarness] = useState<HarnessId>(
     getValidHarnessOrDefault(settings?.defaults?.harness)
   );
   const [model, setModel] = useState(settings?.defaults?.model ?? "");
   const [effort, setEffort] = useState(settings?.defaults?.reasoningEffort ?? "");
+  const [providerSelections, setProviderSelections] = useState<ModelProviderSelections>(
+    settings?.defaults?.providerSelections ?? {}
+  );
   const [enabledRepos, setEnabledRepos] = useState<string[]>(settings?.enabledRepos ?? []);
   const [repoScopeMode, setRepoScopeMode] = useState<"all" | "selected">(
     settings?.enabledRepos == null ? "all" : "selected"
@@ -194,6 +230,10 @@ function GlobalSettingsSection({
   const [unboundChannels, setUnboundChannels] = useState<"workspace" | "reject">(
     settings?.defaults?.unboundChannels ?? DEFAULT_LINEAR_UNBOUND_CHANNELS
   );
+  const [classificationModel, setClassificationModel] = useState(
+    settings?.defaults?.classificationModel ?? ""
+  );
+  const [classificationError, setClassificationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -201,9 +241,11 @@ function GlobalSettingsSection({
 
   useEffect(() => {
     if (settings === undefined || dirty || saving) return;
+    setClassificationModel(settings?.defaults?.classificationModel ?? "");
     setHarness(getValidHarnessOrDefault(settings?.defaults?.harness));
     setModel(settings?.defaults?.model ?? "");
     setEffort(settings?.defaults?.reasoningEffort ?? "");
+    setProviderSelections(settings?.defaults?.providerSelections ?? {});
     setEnabledRepos(settings?.enabledRepos ?? []);
     setRepoScopeMode(settings?.enabledRepos == null ? "all" : "selected");
     setAllowUserPreferenceOverride(settings?.defaults?.allowUserPreferenceOverride ?? true);
@@ -219,7 +261,7 @@ function GlobalSettingsSection({
     (harnessNeedsModel && !model) ||
     (model !== "" && (!isValidModel(model) || shouldClearModelForHarness(harness, model)));
   const resetNotice =
-    "Reset all Linear settings to defaults? New sessions run on OpenCode, both label/user model overrides are enabled, and the default policy for unbound Linear teams is restored.";
+    "Reset all Linear settings to defaults? New sessions run on OpenCode, both label/user model overrides are enabled, and the default policy for unbound Linear teams is restored. The saved classification model is kept.";
 
   const handleReset = () => {
     setShowResetDialog(true);
@@ -230,14 +272,28 @@ function GlobalSettingsSection({
     setSaving(true);
     setError("");
 
+    // Keep the saved classification model, as Slack's Reset does: write a blob with just it
+    // (the API requires it on every PUT), or delete the row when none is saved.
+    const savedClassificationModel = settings?.defaults?.classificationModel;
+    const resetBody: LinearGlobalConfig | null = savedClassificationModel
+      ? { defaults: { classificationModel: savedClassificationModel } }
+      : null;
+
     try {
-      const res = await browserApiFetch(GLOBAL_SETTINGS_KEY, { method: "DELETE" });
+      const res = resetBody
+        ? await browserApiFetch(GLOBAL_SETTINGS_KEY, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ settings: resetBody }),
+          })
+        : await browserApiFetch(GLOBAL_SETTINGS_KEY, { method: "DELETE" });
 
       if (res.ok) {
-        mutate(GLOBAL_SETTINGS_KEY, { settings: null });
+        mutate(GLOBAL_SETTINGS_KEY, seedSavedSettings<GlobalResponse>(resetBody));
         setHarness(DEFAULT_HARNESS);
         setModel("");
         setEffort("");
+        setProviderSelections({});
         setEnabledRepos([]);
         setRepoScopeMode("all");
         setAllowUserPreferenceOverride(true);
@@ -245,10 +301,13 @@ function GlobalSettingsSection({
         setEmitToolProgressActivities(true);
         setIssueSessionInstructions("");
         setUnboundChannels(DEFAULT_LINEAR_UNBOUND_CHANNELS);
+        setClassificationModel(savedClassificationModel ?? "");
+        setClassificationError(null);
         setDirty(false);
         toast.success("Settings reset to defaults.");
       } else {
         const data = await res.json();
+        setClassificationError(settingsSaveValidationError(data));
         toast.error(data.error || "Failed to reset settings");
       }
     } catch {
@@ -259,11 +318,15 @@ function GlobalSettingsSection({
   };
 
   const handleSave = async () => {
-    if (!canManageGlobal || saving || !dirty || invalidModelSelection) return;
+    if (!canManageGlobal || saving || !dirty || invalidModelSelection || !classificationModel) {
+      return;
+    }
     setSaving(true);
     setError("");
+    setClassificationError(null);
 
     const defaults: LinearBotGlobalSettings = {
+      classificationModel,
       allowUserPreferenceOverride,
       allowLabelModelOverride,
       emitToolProgressActivities,
@@ -273,6 +336,8 @@ function GlobalSettingsSection({
     if (harness !== DEFAULT_HARNESS) defaults.harness = harness;
     if (model) defaults.model = model;
     if (effort) defaults.reasoningEffort = effort;
+    const pins = savedProviderSelections(harness, providerSelections, classificationModel);
+    if (pins) defaults.providerSelections = pins;
     if (issueSessionInstructions) defaults.issueSessionInstructions = issueSessionInstructions;
 
     const body: LinearGlobalConfig = { defaults };
@@ -288,11 +353,12 @@ function GlobalSettingsSection({
       });
 
       if (res.ok) {
-        mutate(GLOBAL_SETTINGS_KEY, { settings: body });
+        mutate(GLOBAL_SETTINGS_KEY, seedSavedSettings<GlobalResponse>(body));
         toast.success("Settings saved.");
         setDirty(false);
       } else {
         const data = await res.json();
+        setClassificationError(settingsSaveValidationError(data));
         toast.error(data.error || "Failed to save settings");
       }
     } catch {
@@ -318,6 +384,23 @@ function GlobalSettingsSection({
     >
       <fieldset disabled={saving} className="min-w-0">
         {error && <Message tone="error" text={error} />}
+
+        <ClassificationModelField
+          id="linear-classification-model"
+          integrationName="Linear"
+          purpose="which repository an issue belongs to"
+          value={classificationModel}
+          providerConnections={providerConnections}
+          loading={modelsLoading}
+          disabled={!canManageGlobal || saving}
+          error={classificationError}
+          onChange={(next) => {
+            setClassificationModel(next);
+            setClassificationError(null);
+            setDirty(true);
+            setError("");
+          }}
+        />
 
         <div className="mb-4">
           <label
@@ -364,8 +447,8 @@ function GlobalSettingsSection({
             Harness for new Linear sessions; running sessions keep theirs. Claude Agent runs
             Anthropic models only. Linear refuses to launch a session whose resolved model its
             harness cannot run, including model labels and user preferences. Claude Agent sessions
-            use the default Claude account when its Automated authentication in Provider Accounts
-            allows it, and the Anthropic API key otherwise.
+            use the default Claude account when it is the Default connection in Model Providers, and
+            the Anthropic API key otherwise.
           </p>
           <HarnessSelect
             id="linear-harness"
@@ -374,6 +457,9 @@ function GlobalSettingsSection({
             value={harness}
             onChange={(nextHarness = DEFAULT_HARNESS) => {
               setHarness(nextHarness);
+              setProviderSelections((current) =>
+                reconcileProviderSelectionsForHarness(nextHarness, current)
+              );
               if (shouldClearModelForHarness(nextHarness, model)) {
                 setModel("");
                 setEffort("");
@@ -384,6 +470,7 @@ function GlobalSettingsSection({
               ) {
                 setEffort("");
               }
+              setClassificationError(null);
               setDirty(true);
               setError("");
             }}
@@ -394,11 +481,13 @@ function GlobalSettingsSection({
           model={model}
           harness={harness}
           reasoningEffort={effort}
-          modelOptions={filterModelOptionsForHarness(harness, enabledModelOptions)}
+          enabledModelOptions={enabledModelOptions}
           modelRequired={harnessNeedsModel}
+          providerConnections={providerConnections}
           onChange={(nextModel, nextEffort) => {
             setModel(nextModel);
             setEffort(nextEffort);
+            setClassificationError(null);
             setDirty(true);
             setError("");
           }}
@@ -408,6 +497,23 @@ function GlobalSettingsSection({
             Choose a default model {getHarnessLabel(harness)} can run.
           </p>
         )}
+
+        <div className="mb-4">
+          <p className="block text-sm font-medium text-foreground mb-2">Authentication</p>
+          <IntegrationProviderAuthFields
+            harness={harness}
+            value={providerSelections}
+            classificationModel={classificationModel}
+            disabled={!canManageGlobal || saving}
+            description="How each provider authenticates Linear sessions. Default follows the provider's Default connection in Model Providers. A pin the session's harness cannot use, such as after a model label picks another harness, falls back to Default."
+            onChange={(next) => {
+              setProviderSelections(next);
+              setClassificationError(null);
+              setDirty(true);
+              setError("");
+            }}
+          />
+        </div>
 
         <div className="grid sm:grid-cols-2 gap-2 mb-4">
           <label className="flex items-center justify-between px-3 py-2 border border-border rounded-sm cursor-pointer hover:bg-muted/50 transition text-sm">
@@ -491,7 +597,10 @@ function GlobalSettingsSection({
         />
 
         <div className="flex items-center gap-2">
-          <Button onClick={handleSave} disabled={saving || !dirty || invalidModelSelection}>
+          <Button
+            onClick={handleSave}
+            disabled={saving || !dirty || invalidModelSelection || !classificationModel}
+          >
             {saving ? "Saving..." : "Save"}
           </Button>
 
@@ -524,6 +633,7 @@ function RepoOverridesSection({
   overrides,
   availableRepos,
   enabledModelOptions,
+  providerConnections,
   inheritedHarness,
   inheritedModel,
   inheritedReasoningEffort,
@@ -531,6 +641,7 @@ function RepoOverridesSection({
   overrides: RepoSettingsEntry[];
   availableRepos: EnrichedRepository[];
   enabledModelOptions: ModelCategory[];
+  providerConnections?: readonly ProviderConnection[];
   inheritedHarness: HarnessId;
   inheritedModel: string | undefined;
   inheritedReasoningEffort: string | undefined;
@@ -579,6 +690,7 @@ function RepoOverridesSection({
               key={entry.repo}
               entry={entry}
               enabledModelOptions={enabledModelOptions}
+              providerConnections={providerConnections}
               inheritedHarness={inheritedHarness}
               inheritedModel={inheritedModel}
               inheritedReasoningEffort={inheritedReasoningEffort}
@@ -604,17 +716,26 @@ function RepoOverridesSection({
 function RepoOverrideRow({
   entry,
   enabledModelOptions,
+  providerConnections,
   inheritedHarness,
   inheritedModel,
   inheritedReasoningEffort,
 }: {
   entry: RepoSettingsEntry;
   enabledModelOptions: ModelCategory[];
+  providerConnections?: readonly ProviderConnection[];
   inheritedHarness: HarnessId;
   inheritedModel: string | undefined;
   inheritedReasoningEffort: string | undefined;
 }) {
   const [harness, setHarness] = useState(entry.settings.harness);
+  // A repository's selections replace the global ones as a whole.
+  const [authMode, setAuthMode] = useState<"global" | "override">(
+    entry.settings.providerSelections !== undefined ? "override" : "global"
+  );
+  const [providerSelections, setProviderSelections] = useState<ModelProviderSelections>(
+    entry.settings.providerSelections ?? {}
+  );
   const [model, setModel] = useState(entry.settings.model ?? "");
   const [effort, setEffort] = useState(entry.settings.reasoningEffort ?? "");
   const [allowUserPreferenceOverride, setAllowUserPreferenceOverride] = useState(
@@ -653,11 +774,20 @@ function RepoOverrideRow({
   const mismatch = !effectiveModel
     ? null
     : validEffectiveModel
-      ? checkHarnessCompatibility(effectiveHarness, validEffectiveModel, undefined, effectiveEffort)
+      ? checkHarnessCompatibility(
+          effectiveHarness,
+          validEffectiveModel,
+          undefined,
+          effectiveEffort,
+          providerConnections
+        )
       : { code: "model" as const, message: new UnsupportedModelError(effectiveModel).message };
 
   const handleHarnessChange = (newHarness: HarnessId | undefined) => {
     setHarness(newHarness);
+    setProviderSelections((current) =>
+      reconcileProviderSelectionsForHarness(newHarness ?? inheritedHarness, current)
+    );
     setDirty(true);
 
     if (shouldClearModelForHarness(newHarness ?? inheritedHarness, model)) {
@@ -695,6 +825,11 @@ function RepoOverrideRow({
     if (harness) settings.harness = harness;
     if (model) settings.model = model;
     if (effort) settings.reasoningEffort = effort;
+    if (authMode === "override")
+      settings.providerSelections = providerSelectionsForHarness(
+        effectiveHarness,
+        providerSelections
+      );
 
     try {
       const res = await browserApiFetch(
@@ -768,7 +903,16 @@ function RepoOverrideRow({
             {!harnessNeedsModel && (
               <SelectItem value={INHERIT_MODEL_VALUE}>Use global model</SelectItem>
             )}
-            {filterModelOptionsForHarness(effectiveHarness, enabledModelOptions).map((group) => (
+            <UnconnectedModelSelectItem
+              model={model}
+              harness={effectiveHarness}
+              providerConnections={providerConnections}
+            />
+            {selectableModelOptionsForHarness(
+              effectiveHarness,
+              enabledModelOptions,
+              providerConnections
+            ).map((group) => (
               <SelectGroup key={group.category}>
                 <SelectLabel>{group.category}</SelectLabel>
                 {group.models.map((m) => (
@@ -836,6 +980,36 @@ function RepoOverrideRow({
         </label>
       </div>
 
+      <div className="grid gap-2">
+        <Select
+          value={authMode}
+          onValueChange={(value: "global" | "override") => {
+            setAuthMode(value);
+            setDirty(true);
+          }}
+        >
+          <SelectTrigger density="compact" className="w-56" aria-label="Authentication">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="global">Use global authentication</SelectItem>
+            <SelectItem value="override">Override authentication</SelectItem>
+          </SelectContent>
+        </Select>
+        {authMode === "override" && (
+          <IntegrationProviderAuthFields
+            harness={effectiveHarness}
+            value={providerSelections}
+            disabled={saving}
+            description="How each provider authenticates Linear sessions for this repository, in place of the global choice. Default follows the provider's Default connection in Model Providers."
+            onChange={(next) => {
+              setProviderSelections(next);
+              setDirty(true);
+            }}
+          />
+        )}
+      </div>
+
       <div className="flex items-center gap-2">
         <Button size="sm" onClick={handleSave} disabled={saving || !dirty || invalidModelSelection}>
           {saving ? "..." : "Save"}
@@ -855,8 +1029,10 @@ function RepoOverrideRow({
       )}
       {!invalidModelSelection && mismatch && (
         <p className="text-xs text-warning">
-          {mismatch.message} Sessions using this default model will be refused. Choose a compatible
-          model or change the integration harness.
+          {mismatch.message}{" "}
+          {mismatch.code === "provider_not_connected"
+            ? UNCONNECTED_DEFAULT_CONSEQUENCE
+            : "Sessions using this default model will be refused. Choose a compatible model or change the integration harness."}
         </p>
       )}
     </div>

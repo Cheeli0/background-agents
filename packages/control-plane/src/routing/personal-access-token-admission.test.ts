@@ -1,7 +1,7 @@
 /**
  * Route admission for personal access tokens, end to end through the production host with real
- * authentication: a synthetic module stands in for routes that opt in, since no production route
- * does yet. The database answers token, role, and audit statements and records writes.
+ * authentication: a synthetic module stands in for routes that opt in. The database answers token,
+ * role, and audit statements and records writes.
  */
 
 import { Hono } from "hono";
@@ -20,6 +20,7 @@ import {
 } from "../router.test-support";
 import {
   ACTIVE_SELF,
+  activeGlobal,
   json,
   requirePermission,
   SCM_AGNOSTIC_HUMAN_USER_ROUTE,
@@ -67,6 +68,15 @@ probeRoutes.post(
   (c) => dispatch(c, describeContext)
 );
 probeRoutes.get(
+  "/probe/everyone",
+  admit({
+    ...SCM_AGNOSTIC_USER_OR_SERVICE_ROUTE,
+    authorization: activeGlobal(),
+    personalAccessTokens: { accept: true, requires: ["sessions.create"] },
+  }),
+  (c) => dispatch(c, describeContext)
+);
+probeRoutes.get(
   "/probe/closed",
   admit({
     ...SCM_AGNOSTIC_USER_OR_SERVICE_ROUTE,
@@ -108,6 +118,7 @@ async function tokenDatabase(fixture: Fixture) {
                   enabled: 1,
                   max_lifetime_days: null,
                   allowed_permissions_json: null,
+                  oauth_client_ids_json: null,
                   revision: 0,
                   updated_at: null,
                   updated_by_user_id_snapshot: null,
@@ -122,6 +133,7 @@ async function tokenDatabase(fixture: Fixture) {
               display_prefix: TOKEN.slice(0, 13),
               created_at: NOW - 60_000,
               expires_at: fixture.expiresAt ?? NOW + 60_000,
+              oauth_client_id: null,
               permission_id,
             }));
             return { results: rows as T[], meta: { changes: 0 } };
@@ -227,6 +239,49 @@ describe("personal access token admission", () => {
     });
   });
 
+  it("admits a token on a route every user may call only with the opt-in's own requirement", async () => {
+    const { db: granted } = await tokenDatabase({ grant: ["sessions.create", "sessions.read"] });
+    const admitted = await send(granted, "/probe/everyone");
+    expect(admitted.response.status).toBe(200);
+    await expect(admitted.response.json()).resolves.toEqual({
+      principal: "personal-access-token",
+      permissions: ["sessions.create", "sessions.read"],
+    });
+
+    const { db: readOnly, audits } = await tokenDatabase({ grant: ["sessions.read"] });
+    const refused = await send(readOnly, "/probe/everyone");
+    expect(refused.response.status).toBe(403);
+    await expect(refused.response.json()).resolves.toMatchObject({
+      code: "permission_required",
+      permission: "sessions.create",
+    });
+    expect(audits).toHaveLength(1);
+    const metadata = JSON.parse(String(audits[0]?.[10]));
+    expect(metadata).toMatchObject({
+      personalAccessTokenId: "token-1",
+      responseCode: "permission_required",
+      requiredPermission: "sessions.create",
+    });
+    // Recorded as the opt-in's requirement of a token, not as one the route makes of everyone.
+    expect(metadata.requirements.at(-1)).toEqual({
+      kind: "personal-access-token-permission",
+      permission: "sessions.create",
+    });
+  });
+
+  it("refuses the opt-in's requirement when the owner no longer holds it, though granted", async () => {
+    const { db } = await tokenDatabase({
+      grant: ["sessions.create"],
+      ownerPermissions: ["sessions.read"],
+    });
+    const { response } = await send(db, "/probe/everyone");
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "permission_required",
+      permission: "sessions.create",
+    });
+  });
+
   it("answers an expired token as unauthenticated", async () => {
     const { db, touches } = await tokenDatabase({ grant: ["sessions.read"], expiresAt: NOW - 1 });
     const { response } = await send(db, "/probe/sessions");
@@ -286,6 +341,16 @@ describe("admit() with personalAccessTokens", () => {
     expectTypeOf<
       PolicyContext<HumanUserPolicy & { personalAccessTokens?: undefined }>["principal"]
     >().toEqualTypeOf<UserPrincipal>();
+    // An opt-in carrying its own requirement accepts tokens too.
+    expectTypeOf(
+      principalOf(
+        admit({
+          ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+          authorization: activeGlobal(),
+          personalAccessTokens: { accept: true, requires: ["sessions.create"] },
+        })
+      )
+    ).toEqualTypeOf<UserPrincipal | TokenPrincipal>();
   });
 
   it("widens the handler context, so a handler that assumes a browser user does not compile", () => {
@@ -328,5 +393,20 @@ describe("admit() with personalAccessTokens", () => {
         personalAccessTokens: "accept",
       })
     ).toThrow(/Route cannot accept personal access tokens/);
+    // A route every user may call needs a requirement of its own for tokens.
+    expect(() =>
+      admit({
+        ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+        authorization: activeGlobal(),
+        personalAccessTokens: "accept",
+      })
+    ).toThrow(/Route cannot accept personal access tokens/);
+    expect(() =>
+      admit({
+        ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+        authorization: activeGlobal(),
+        personalAccessTokens: { accept: true, requires: ["sessions.create"] },
+      })
+    ).not.toThrow();
   });
 });

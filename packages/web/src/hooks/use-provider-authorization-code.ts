@@ -136,6 +136,7 @@ export function useProviderAuthorizationCode(
     onConnectedRef.current = onConnected;
   }, [onConnected]);
 
+  // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the teardown clears flow.deadlineTimer, and start() only arms it while flow.active.
   useEffect(() => {
     const flow: Flow = {
       active: true,

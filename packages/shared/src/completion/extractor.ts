@@ -230,6 +230,52 @@ export async function extractAgentResponse(
   }
 }
 
+/**
+ * Read only a message's tool calls, in order. A progress view polls this while
+ * the turn runs, so it skips the token, artifact and other events that
+ * `extractAgentResponse` reads. Throws on any failed read.
+ * `channel` is an optional provider-qualified identity (for example, `slack:C123`).
+ */
+export async function fetchToolCallSummaries(
+  deps: ExtractorDeps,
+  sessionId: string,
+  messageId: string,
+  traceId?: string,
+  channel?: string
+): Promise<ToolCallSummary[]> {
+  const events: EventResponse[] = [];
+  let cursor: string | undefined;
+  do {
+    const url = new URL(`https://internal/sessions/${sessionId}/events`);
+    url.searchParams.set("message_id", messageId);
+    url.searchParams.set("type", "tool_call");
+    url.searchParams.set("limit", String(EVENTS_PAGE_LIMIT));
+    if (channel) url.searchParams.set("channel", channel);
+    if (deps.readPurpose) url.searchParams.set("purpose", deps.readPurpose);
+    if (cursor) url.searchParams.set("cursor", cursor);
+
+    const headers = await buildExtractorAuthHeaders(deps, url.toString(), traceId);
+    const response = await deps.fetcher.fetch(url.toString(), { headers });
+    if (!response.ok) {
+      throw new ProtectedReadError(
+        `Control plane tool-call read failed: ${response.status}`,
+        response.status
+      );
+    }
+    const parsed = listEventsResponseSchema.safeParse(await response.json());
+    if (!parsed.success) throw new ProtectedReadError("Invalid events response");
+    events.push(...parsed.data.events);
+    cursor = parsed.data.hasMore ? parsed.data.cursor : undefined;
+  } while (cursor);
+
+  // Pages come newest first in timeline order. Reversing keeps the endpoint's
+  // tie-break for events in the same millisecond, which sorting by id would not.
+  return events
+    .reverse()
+    .filter((event) => event.type === "tool_call")
+    .map((event) => summarizeToolCall(event.data));
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -441,19 +487,21 @@ function isArtifactInEventRange(
 export function summarizeToolCall(data: Record<string, unknown>): ToolCallSummary {
   const tool = String(data.tool ?? "Unknown");
   const args = recordOrUndefined(data.args) ?? {};
+  // Claude Code names tools `Read` with `file_path`; OpenCode names them `read` with `filePath`.
+  const file = args.file_path ?? args.filePath ?? args.path ?? "file";
 
-  switch (tool) {
-    case "Read":
-      return { tool, summary: `Read ${args.file_path ?? "file"}` };
-    case "Edit":
-      return { tool, summary: `Edited ${args.file_path ?? "file"}` };
-    case "Write":
-      return { tool, summary: `Created ${args.file_path ?? "file"}` };
-    case "Bash": {
+  switch (tool.toLowerCase()) {
+    case "read":
+      return { tool, summary: `Read ${file}` };
+    case "edit":
+      return { tool, summary: `Edited ${file}` };
+    case "write":
+      return { tool, summary: `Created ${file}` };
+    case "bash": {
       const cmd = String(args.command ?? "").slice(0, 40);
       return { tool, summary: `Ran: ${cmd}${cmd.length >= 40 ? "..." : ""}` };
     }
-    case "Grep":
+    case "grep":
       return { tool, summary: `Searched for "${args.pattern ?? ""}"` };
     default:
       return { tool, summary: `Used ${tool}` };

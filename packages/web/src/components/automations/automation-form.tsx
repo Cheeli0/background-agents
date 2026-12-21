@@ -6,12 +6,29 @@ import { useEnvironments } from "@/hooks/use-environments";
 import { useResourceTeams } from "@/hooks/use-resource-teams";
 import { ResourceTeamField } from "@/components/resource-team-field";
 import { useEnabledModels } from "@/hooks/use-enabled-models";
-import { reconcileProviderSelectionsForHarness } from "@open-inspect/shared/harnesses";
-import { resolveHarnessModelSelection } from "@/lib/session-harness";
-import { isValidModel, UnsupportedModelError } from "@open-inspect/shared/models";
+import {
+  getHarnessLabel,
+  harnessSupportsModel,
+  reconcileProviderSelectionsForHarness,
+} from "@open-inspect/shared/harnesses";
+import { getValidModel, isValidModel, UnsupportedModelError } from "@open-inspect/shared/models";
+import { resolveHarnessModelSelection, type HarnessModelSelection } from "@/lib/session-harness";
+import { resolvePreferenceForModel } from "@/lib/model-selection";
+import {
+  NoConnectedModelsMessage,
+  UnconnectedModelNotice,
+  unconnectedModelLabel,
+  unconnectedModelProvider,
+} from "@/components/model-provider-connection-notice";
+import { sameProviderSelections } from "@/lib/provider-selection";
 import { SUBSCRIPTION_PROVIDER_IDS } from "@open-inspect/shared/types/provider-accounts";
-import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
+import {
+  MAX_AUTOMATION_NAME_LENGTH,
+  getAutomationRepositoryLimit,
+} from "@open-inspect/shared/types/automations";
 import { useProviderAccounts } from "@/hooks/use-provider-accounts";
+import { useModelProviders } from "@/hooks/use-model-providers";
+import { apiKeyStatusFor } from "@/lib/provider-credentials";
 import { ProviderAuthControls } from "@/components/provider-auth-controls";
 import { setProviderSelection } from "@/lib/provider-selection";
 import { FieldDescription } from "./automation-form-field";
@@ -31,6 +48,8 @@ import {
   evaluateAutomationForm,
   automationOwnerSelectable,
   requiresRepositoryContext,
+  supportsMultipleTargets,
+  triggerChoiceOf,
   withoutOwnerBoundConditions,
   type AutomationAgentDraft,
   type AutomationFormValues,
@@ -59,8 +78,14 @@ export function AutomationForm({
   const scopeValid = mode === "edit" || automationOwnerSelectable(teamId, scope, requireTeam);
   const { repos, loading: loadingRepos } = useRepos(true, teamId);
   const { environments, loading: loadingEnvironments } = useEnvironments({ ownerTeamId: teamId });
-  const { enabledModels, enabledModelOptions, loading: loadingModels } = useEnabledModels();
+  const {
+    enabledModels,
+    enabledModelOptions,
+    providerConnections,
+    loading: loadingModels,
+  } = useEnabledModels();
   const providerAccounts = useProviderAccounts();
+  const { providers: modelProviders } = useModelProviders();
   const initialDraft = useMemo(() => createAutomationFormDraft(initialValues), [initialValues]);
   const initialRepositories = useMemo(
     () => initialValues?.repositories ?? [],
@@ -73,17 +98,15 @@ export function AutomationForm({
   const [instructions, setInstructions] = useState(initialDraft.instructions);
   const [trigger, setTrigger] = useState(initialDraft.trigger);
   const repositoryRequired = requiresRepositoryContext(trigger.type);
-
   const isSchedule = trigger.type === "schedule";
-  // Multi-repository selections are schedule-only (the server rejects them for
-  // event triggers), so the mode toggle only exists there.
-  const multiRepoAllowed = isSchedule;
+  const multiRepoAllowed = supportsMultipleTargets(trigger.type);
 
   const targets = useAutomationTargets({
     initialRepositories,
     initialEnvironmentIds: initialValues?.environmentIds ?? [],
     multiRepoAllowed,
     repositoryRequired,
+    maxTargets: getAutomationRepositoryLimit(trigger.type),
     repos,
   });
   const { selectedEnvironmentIds, buildRepositoriesPayload } = targets;
@@ -106,27 +129,98 @@ export function AutomationForm({
   // stands and submit is blocked; when the harness can run none of the enabled
   // models the form says so and blocks too — keeping display, reasoning, and
   // the payload in agreement without relying on a post-load effect.
-  const modelSelection = useMemo(
-    () =>
-      resolveHarnessModelSelection({
-        harness: agent.harness,
-        preference: { model: agent.model },
-        enabledModels,
-        enabledModelOptions,
-        loading: loadingModels,
-      }),
-    [agent.harness, agent.model, enabledModelOptions, enabledModels, loadingModels]
-  );
+  // Whether the edit changes how runs execute: the server then requires the model's provider to be
+  // connected (automation-crud.ts `executionChanged`), so a kept unconnected model can't be saved.
+  const executionChanged =
+    agent.harness !== initialDraft.agent.harness ||
+    agent.reasoningEffort !== initialDraft.agent.reasoningEffort ||
+    !sameProviderSelections(providerSelections, initialDraft.providerSelections);
+  // A saved model whose provider was disconnected since is kept rather than silently swapped: the
+  // notice below says why its runs fail, and name, instruction or trigger edits save it as it is.
+  const savedModel = getValidModel(initialDraft.agent.model);
+  const keptUnconnectedProvider =
+    mode === "edit" &&
+    !loadingModels &&
+    savedModel &&
+    agent.model === initialDraft.agent.model &&
+    harnessSupportsModel(agent.harness, savedModel)
+      ? unconnectedModelProvider(savedModel, agent.harness, providerConnections)
+      : null;
+  // Execution edits on a kept unconnected model are refused by the server, so they are blocked
+  // here, with the reason, until the model is changed to a connected one.
+  const keptModelBlocked = keptUnconnectedProvider !== null && executionChanged;
+  const modelSelection = useMemo((): HarnessModelSelection => {
+    const selection = resolveHarnessModelSelection({
+      harness: agent.harness,
+      preference: { model: agent.model },
+      enabledModels,
+      enabledModelOptions,
+      providerConnections,
+      loading: loadingModels,
+    });
+    if (!savedModel || !keptUnconnectedProvider) return selection;
+    return {
+      ...selection,
+      availability: keptModelBlocked
+        ? {
+            status: "unavailable",
+            reason: "provider_not_connected",
+            message: `Choose a model from a connected provider before changing the harness, reasoning effort or provider connection: ${unconnectedModelLabel(savedModel, keptUnconnectedProvider)}.`,
+          }
+        : { status: "available" },
+      ...resolvePreferenceForModel(
+        { model: savedModel, reasoningEffort: agent.reasoningEffort || undefined },
+        savedModel,
+        agent.harness
+      ),
+    };
+  }, [
+    agent.harness,
+    agent.model,
+    agent.reasoningEffort,
+    enabledModelOptions,
+    enabledModels,
+    keptModelBlocked,
+    keptUnconnectedProvider,
+    loadingModels,
+    providerConnections,
+    savedModel,
+  ]);
   const resolvedModel = modelSelection.model;
   const modelError =
-    modelSelection.availability.status === "unavailable" ? modelSelection.availability.message : "";
+    modelSelection.availability.status === "unavailable" ? (
+      modelSelection.availability.reason === "provider_not_connected" && !keptModelBlocked ? (
+        <NoConnectedModelsMessage
+          harnessLabel={getHarnessLabel(agent.harness)}
+          subscriptionOnlyProviders={modelSelection.availability.subscriptionOnlyProviders}
+        />
+      ) : (
+        modelSelection.availability.message
+      )
+    ) : (
+      ""
+    );
   // A saved model that was retired: the picker shows a supported one, and the
   // automation keeps failing until it is saved with that choice.
-  const savedModel = initialValues?.model;
+  const initialSavedModel = initialValues?.model;
   const retiredModelNotice =
-    mode === "edit" && savedModel && !isValidModel(savedModel)
-      ? `${new UnsupportedModelError(savedModel).message} Runs fail until you save a supported model.`
-      : "";
+    mode === "edit" && initialSavedModel && !isValidModel(initialSavedModel) ? (
+      <p className="mt-1 text-xs text-warning">
+        {`${new UnsupportedModelError(initialSavedModel).message} Runs fail until you save a supported model.`}
+      </p>
+    ) : null;
+  // Only a kept saved model can be unconnected here; the notice says why its runs fail.
+  const modelNotice =
+    retiredModelNotice ??
+    (keptUnconnectedProvider && (
+      <UnconnectedModelNotice
+        model={resolvedModel}
+        harness={agent.harness}
+        providerConnections={providerConnections}
+        consequence="Runs of this automation fail until it is connected."
+        className="mt-1 text-xs text-warning"
+      />
+    ));
 
   // A harness switch drops pins the new harness cannot honour, so the form
   // never offers to save a configuration the server would refuse.
@@ -162,6 +256,10 @@ export function AutomationForm({
   const eventTypeError =
     !formEvaluation.valid && formEvaluation.reason === "event-type-required"
       ? "Event type is required."
+      : "";
+  const githubCommandError =
+    !formEvaluation.valid && formEvaluation.reason === "invalid-github-command"
+      ? formEvaluation.commandError
       : "";
   const slackChannelError =
     !formEvaluation.valid && formEvaluation.reason === "slack-channel-required"
@@ -231,7 +329,7 @@ export function AutomationForm({
         resolvedModel={resolvedModel}
         enabledModelOptions={modelSelection.options}
         modelError={modelError}
-        modelNotice={retiredModelNotice}
+        modelNotice={modelNotice}
         onChange={handleAgentChange}
       />
 
@@ -248,11 +346,11 @@ export function AutomationForm({
             key={provider}
             provider={provider}
             harness={agent.harness}
+            apiKey={apiKeyStatusFor(modelProviders, provider)}
             accounts={providerAccounts.accounts}
             defaultValue={providerAccounts.defaults.find((item) => item.provider === provider)}
+            defaultKnown={providerAccounts.defaultsKnown}
             value={providerSelections[provider]}
-            policyLabel="Use defaults when each run starts"
-            unattended
             disabled={submitting}
             onChange={(selection) =>
               setProviderSelections((current) => setProviderSelection(current, provider, selection))
@@ -262,11 +360,12 @@ export function AutomationForm({
       </fieldset>
 
       <AutomationTriggerConfigurationFields
-        key={trigger.type}
+        key={triggerChoiceOf(trigger)}
         mode={mode}
         value={trigger}
         onChange={setTrigger}
         eventTypeError={eventTypeError}
+        githubCommandError={githubCommandError}
         slackChannelError={slackChannelError}
         slackBotAllowListError={slackBotAllowListError}
         conditionErrors={conditionErrors}
@@ -275,6 +374,7 @@ export function AutomationForm({
       <AutomationInstructionsField
         value={instructions}
         triggerType={trigger.type}
+        githubCommand={trigger.githubCommand !== null}
         onChange={setInstructions}
       />
 

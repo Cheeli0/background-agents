@@ -5,6 +5,8 @@ import {
   HARNESS_IDS,
   checkHarnessCompatibility,
   filterModelsForHarness,
+  getHarnessesForProvider,
+  getHarnessesForProviderAuth,
   getValidHarnessOrDefault,
   getHarnessReasoningConfig,
   harnessSupportsModel,
@@ -89,18 +91,14 @@ describe("harnessSupportsModel", () => {
   it("filters a model list by harness", () => {
     const filtered = filterModelsForHarness("claude", VALID_MODELS);
     expect(filtered.length).toBeGreaterThan(0);
-    expect(filtered.every((model) => model.startsWith("anthropic/"))).toBe(true);
+    expect(
+      filtered.every((model) => model.startsWith("anthropic/") || model.startsWith("noop/"))
+    ).toBe(true);
     expect(filterModelsForHarness("opencode", VALID_MODELS)).toEqual([...VALID_MODELS]);
   });
 });
 
 describe("harnessSupportsProviderAuth", () => {
-  it("passes resolver-assigned legacy mode through on every harness", () => {
-    expect(harnessSupportsProviderAuth("opencode", "anthropic", "legacy_scoped_oauth")).toBe(true);
-    expect(harnessSupportsProviderAuth("claude", "anthropic", "legacy_scoped_oauth")).toBe(true);
-    expect(harnessSupportsProviderAuth("claude", "openai", "legacy_scoped_oauth")).toBe(true);
-  });
-
   it("only the Claude harness may select an Anthropic provider account", () => {
     expect(harnessSupportsProviderAuth("opencode", "anthropic", "provider_account")).toBe(false);
     expect(harnessSupportsProviderAuth("opencode", "anthropic", "api_key")).toBe(true);
@@ -195,6 +193,7 @@ describe("Codex pinned native compatibility", () => {
     ["openai/gpt-6.1-terra", "low", true],
     ["openai/gpt-6.2-astra", "low", true],
     ["openai/gpt-6.2-sol", "low", true],
+    ["openai/gpt-6.3-astra", "low", true],
     ["openai/gpt-6-luna", "medium", true],
   ] as const)(
     "preserves native reasoning for %s without changing legacy settings",
@@ -213,6 +212,7 @@ describe("Codex pinned native compatibility", () => {
   it("intersects the native catalog without changing legacy model support", () => {
     expect(harnessSupportsModel("codex", "openai/gpt-6.2-sol")).toBe(true);
     expect(harnessSupportsModel("codex", "gpt-6.2-sol")).toBe(true);
+    expect(harnessSupportsModel("codex", "openai/gpt-6.3-astra")).toBe(true);
     expect(harnessSupportsModel("opencode", "openai/gpt-6.2-sol")).toBe(true);
     expect(harnessSupportsModel("codex", "anthropic/claude-sonnet-5-5")).toBe(false);
   });
@@ -223,14 +223,46 @@ describe("Codex pinned native compatibility", () => {
         checkHarnessCompatibility("codex", "openai/gpt-6.2-sol", undefined, effort)?.code
       ).toBe("reasoning_effort");
     }
+    for (const effort of ["ultra", "persistent"]) {
+      expect(
+        checkHarnessCompatibility("codex", "openai/gpt-6.3-astra", undefined, effort)?.code
+      ).toBe("reasoning_effort");
+    }
   });
-  it("permits API keys and connected Settings accounts but not legacy OAuth", () => {
+  it("permits API keys and connected Settings accounts", () => {
     for (const mode of ["api_key", "provider_account"] as const) {
       expect(checkHarnessCompatibility("codex", "openai/gpt-6.2-sol", { openai: mode })).toBeNull();
     }
-    expect(
-      checkHarnessCompatibility("codex", "openai/gpt-6.2-sol", { openai: "legacy_scoped_oauth" })
-        ?.code
-    ).toBe("provider_auth");
+  });
+});
+
+describe("getHarnessesForProvider", () => {
+  it("runs the hidden noop provider on every harness", () => {
+    expect(getHarnessesForProvider("noop")).toEqual([...HARNESS_IDS]);
+  });
+
+  it("derives harnesses from the catalog in HARNESS_IDS order", () => {
+    expect(getHarnessesForProvider("anthropic")).toEqual(["opencode", "claude"]);
+    expect(getHarnessesForProvider("openai")).toEqual(["opencode", "codex"]);
+    expect(getHarnessesForProvider("xai")).toEqual(["opencode"]);
+    expect(getHarnessesForProvider("deepseek")).toEqual(["opencode"]);
+  });
+});
+
+describe("getHarnessesForProviderAuth", () => {
+  it("separates subscription from API key support per harness", () => {
+    expect(getHarnessesForProviderAuth("anthropic", "provider_account")).toEqual(["claude"]);
+    expect(getHarnessesForProviderAuth("anthropic", "api_key")).toEqual(["opencode", "claude"]);
+    expect(getHarnessesForProviderAuth("openai", "provider_account")).toEqual([
+      "opencode",
+      "codex",
+    ]);
+    expect(getHarnessesForProviderAuth("xai", "api_key")).toEqual(["opencode"]);
+  });
+
+  it("runs unlisted providers on their API key under every harness that can run them", () => {
+    expect(getHarnessesForProviderAuth("deepseek", "api_key")).toEqual(["opencode"]);
+    expect(getHarnessesForProviderAuth("deepseek", "provider_account")).toEqual([]);
+    expect(getHarnessesForProviderAuth("noop", "api_key")).toEqual([...HARNESS_IDS]);
   });
 });

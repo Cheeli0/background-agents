@@ -65,7 +65,7 @@ A session whose sandbox holds several repositories cloned side by side under `/w
 A user who has joined a session. Participants see the same event stream, and each prompt is attributed to the participant who sent it. Participant labels record who contributed; they are not an access list. See [Multiplayer and sharing](/sessions/multiplayer-and-sharing).
 
 **Personal access token**
-A token (`oi_pat_…`) you issue yourself under Settings › Access tokens so a tool such as the OpenInspect MCP server can call the API as you, limited to the permissions you grant it, your current role, and the workspace token policy. See [Personal access tokens](/integrations/personal-access-tokens).
+A token (`oi_pat_…`) you issue yourself under Settings › Access tokens, or an MCP client receives when you sign it in with OAuth, so a tool such as the OpenInspect MCP server can call the API as you, limited to the permissions you grant it, your current role, and the workspace API policy. See [Personal access tokens](/integrations/personal-access-tokens).
 
 **Prebuilt image**
 A provider image built ahead of time for a repository or environment with the clone and `setup.sh` already done. Sessions that match its fingerprint boot from it and skip setup. Rebuilt on a 30-minute schedule when commits land. See [Prebuilt images](/configure/prebuilt-images).
@@ -74,13 +74,13 @@ A provider image built ahead of time for a repository or environment with the cl
 The first repository in a multi-repository session or environment. It drives which settings apply and wins secret key collisions in ad-hoc sets. See [Environments](/configure/environments).
 
 **Provider account**
-A connected OpenAI, xAI (SuperGrok), or Claude subscription stored installation-wide under Settings › Accounts. OpenAI and xAI account sessions fetch short-lived access tokens; Claude Agent sessions receive a static Claude setup token in the `claude` process. See [Provider accounts](/models/provider-accounts).
+A connected OpenAI, xAI (SuperGrok), or Claude subscription stored installation-wide under Settings › Model Providers. OpenAI and xAI account sessions fetch short-lived access tokens; Claude Agent sessions receive a static Claude setup token in the `claude` process. See [Model providers](/models/provider-accounts).
 
 **Reasoning effort**
 A per-session or per-message setting that selects how much reasoning a model applies. Each model lists the efforts it supports and a default. See [Choosing a model](/models/choosing-a-model).
 
 **Routing rule (Slack)**
-A keyword-to-repository mapping under Settings › Integrations › Slack › Routing rules. A whole-word, case-insensitive match routes a Slack request straight to that repository, ahead of the channel's default. See [Slack](/integrations/slack).
+A keyword-to-target mapping under Settings › Integrations › Slack › Routing rules. The target can be a repository, an environment, or **No repository**. A whole-word, case-insensitive match routes a Slack request straight to that target, ahead of the channel's default. See [Slack](/integrations/slack).
 
 **Run (automation)**
 One session started by an automation firing. A multi-repository firing has one run per repository, and the firing row summarises them with statuses such as Completed, Failed, or Partial failure. See [Automations](/automations).
@@ -113,7 +113,7 @@ The maximum reported cost in USD a session may accumulate, set as the sandbox se
 A public HTTPS URL for a port inside the sandbox, enabled through the `tunnelPorts` sandbox setting (up to 10). URLs appear in the Tunnel URLs sidebar section and in `/workspace/.tunnels.env`. See [Sandbox tools](/sessions/sandbox-tools).
 
 **Unattended mode**
-A per-provider policy that decides whether launches with no person choosing (Slack, GitHub, Linear, and unpinned automation runs) use the provider's default account or API-key mode. See [Provider accounts](/models/provider-accounts).
+A per-provider policy that decides whether launches with no person choosing (Slack, GitHub, Linear, and unpinned automation runs) use the provider's default account or its API key. Set it with **Make default** on the account or the API-key row. See [Model providers](/models/provider-accounts).
 
 **Workspace**
 Two meanings. In the sandbox, `/workspace` is the directory holding the session's clones. In administration, the workspace is the OpenInspect installation whose members hold the Owner, Administrator, Member, or Viewer role. See [Workspace access](/administration/workspace-access).

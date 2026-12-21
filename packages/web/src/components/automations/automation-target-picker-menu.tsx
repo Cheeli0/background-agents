@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import type { Environment } from "@open-inspect/shared/types/environments";
-import { MAX_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
 import type { Repo } from "@/hooks/use-repos";
 import { formatRepositoriesLabel, NO_REPOSITORY_LABEL } from "@/lib/repo-label";
 import { cn } from "@/lib/utils";
@@ -66,14 +65,16 @@ interface AutomationTargetPickerMenuProps {
   selectedRepoNames: string[];
   selectedEnvironmentIds: string[];
   targetCount: number;
+  maxTargets: number;
   loadingRepos: boolean;
   multipleSelectionEnabled: boolean;
   multiTargetAllowed: boolean;
-  repositoryRequired: boolean;
+  allowNoRepository: boolean;
   onRepositoryToggle: (repoFullName: string) => void;
   onEnvironmentToggle: (environmentId: string) => void;
   onClearTargets: () => void;
   onToggleSelectionMode: () => void;
+  onDone: () => void;
 }
 
 export function AutomationTargetPickerMenu({
@@ -84,14 +85,16 @@ export function AutomationTargetPickerMenu({
   selectedRepoNames,
   selectedEnvironmentIds,
   targetCount,
+  maxTargets,
   loadingRepos,
   multipleSelectionEnabled,
   multiTargetAllowed,
-  repositoryRequired,
+  allowNoRepository,
   onRepositoryToggle,
   onEnvironmentToggle,
   onClearTargets,
   onToggleSelectionMode,
+  onDone,
 }: AutomationTargetPickerMenuProps) {
   return (
     <>
@@ -121,9 +124,7 @@ export function AutomationTargetPickerMenu({
               const selected = selectedEnvironmentIds.includes(environment.id);
               const disabled =
                 environment.capabilities?.canUse !== true ||
-                (multipleSelectionEnabled &&
-                  !selected &&
-                  targetCount >= MAX_AUTOMATION_REPOSITORIES);
+                (multipleSelectionEnabled && !selected && targetCount >= maxTargets);
 
               return (
                 <TargetOption
@@ -146,9 +147,7 @@ export function AutomationTargetPickerMenu({
       )}
 
       <div className="flex items-center justify-between border-b border-border-muted px-3 py-2">
-        <span className="text-xs font-medium uppercase text-muted-foreground">
-          All repositories
-        </span>
+        <span className="text-xs font-medium uppercase text-muted-foreground">Repositories</span>
         {multiTargetAllowed && (
           <Button type="button" variant="outline" size="xs" onClick={onToggleSelectionMode}>
             {multipleSelectionEnabled ? "Select One" : "Select Multiple"}
@@ -157,20 +156,20 @@ export function AutomationTargetPickerMenu({
       </div>
 
       <div className="max-h-72 overflow-y-auto py-1">
-        <TargetOption
-          multipleSelectionEnabled={multipleSelectionEnabled}
-          selected={targetCount === 0}
-          disabled={repositoryRequired}
-          icon={<RepoIcon className="h-4 w-4 shrink-0 text-muted-foreground" />}
-          onSelect={onClearTargets}
-        >
-          <span className="min-w-0 flex-1 truncate">{NO_REPOSITORY_LABEL}</span>
-        </TargetOption>
+        {allowNoRepository && (
+          <TargetOption
+            multipleSelectionEnabled={multipleSelectionEnabled}
+            selected={targetCount === 0}
+            icon={<RepoIcon className="h-4 w-4 shrink-0 text-muted-foreground" />}
+            onSelect={onClearTargets}
+          >
+            <span className="min-w-0 flex-1 truncate">{NO_REPOSITORY_LABEL}</span>
+          </TargetOption>
+        )}
 
         {repos.map((repo) => {
           const selected = selectedRepoNames.includes(repo.fullName.toLowerCase());
-          const disabled =
-            multipleSelectionEnabled && !selected && targetCount >= MAX_AUTOMATION_REPOSITORIES;
+          const disabled = multipleSelectionEnabled && !selected && targetCount >= maxTargets;
 
           return (
             <TargetOption
@@ -193,6 +192,14 @@ export function AutomationTargetPickerMenu({
           <div className="px-3 py-3 text-sm text-muted-foreground">No repositories found</div>
         )}
       </div>
+
+      {multipleSelectionEnabled && (
+        <div className="flex justify-end border-t border-border-muted px-3 py-2">
+          <Button type="button" variant="outline" size="xs" onClick={onDone}>
+            Done
+          </Button>
+        </div>
+      )}
     </>
   );
 }

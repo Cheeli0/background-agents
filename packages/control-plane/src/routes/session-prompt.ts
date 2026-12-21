@@ -3,8 +3,11 @@ import { admit } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import {
   callbackContextSchema,
+  githubReviewCallbackContextSchema,
+  REVIEW_SUPERSEDED_CODE,
   sendPromptRequestSchema,
   type CallbackContext,
+  type GitHubReviewCallbackContext,
 } from "@open-inspect/shared/types/session-api";
 import { promptValidationError } from "@open-inspect/shared/types/prompts";
 import {
@@ -17,11 +20,13 @@ import {
   mayAttachCallbackContext,
 } from "../routing/identity-enforcement";
 import { resolveGitHubCredentialAuthority } from "../source-control/github-credential-authority";
+import { GitHubPrReviewStore } from "../db/github-pr-review-store";
 import { SessionIndexStore } from "../db/session-index";
 import { UserStore } from "../db/user-store";
 import { createLogger } from "../logger";
 import { SessionInternalPaths } from "../session/contracts";
 import type { EnqueuePromptRequest } from "../session/enqueue-prompt-contract";
+import { isGitHubReviewCallbackTarget } from "../session/github-review-status";
 import { resolveGitHubEnrichmentForRequest, type GitHubEnrichment } from "../session/identity";
 import type { Env } from "../types";
 import { error, json, GITHUB_USER_OR_SERVICE_ROUTE, requireSession } from "./shared";
@@ -65,11 +70,42 @@ export async function handleSessionPrompt(
   }
   const body = bodyResult.data;
 
+  const fromGitHubBot = ctx.principal?.kind === "service" && ctx.principal.service === "github-bot";
+
+  // A newer review of the same pull request displaced this one and could not
+  // cancel it yet: refuse the github-bot's prompt so a delayed or retried
+  // delivery cannot start a second review. Other callers are unaffected.
+  if (fromGitHubBot && (await new GitHubPrReviewStore(ctx.db).isSuperseded(sessionId))) {
+    return json(
+      { error: "Superseded by a newer pull request review", code: REVIEW_SUPERSEDED_CODE },
+      409
+    );
+  }
+
+  // Uploading an attachment refuses tokens, so a token has none of its own to reference; an id it
+  // names could only be someone else's upload.
+  if (ctx.principal?.kind === "personal-access-token" && body.attachments !== undefined) {
+    return error("Attachments are not accepted from personal access tokens", 400);
+  }
   const attachments = validateAttachments(body.attachments);
   if (attachments instanceof Response) return attachments;
 
-  let callbackContext: CallbackContext | undefined;
-  if (mayAttachCallbackContext(ctx) && body.callbackContext !== undefined) {
+  let callbackContext: CallbackContext | GitHubReviewCallbackContext | undefined;
+  if (fromGitHubBot && body.callbackContext !== undefined) {
+    // The github-bot's only callback is its review's commit status, which the control plane
+    // writes with the App token: accept it only for this review session's own repository.
+    const reviewContextResult = githubReviewCallbackContextSchema.safeParse(body.callbackContext);
+    if (!reviewContextResult.success) {
+      return error("Invalid callbackContext", 400);
+    }
+    if (!(await isGitHubReviewCallbackTarget(ctx.db, sessionId, reviewContextResult.data))) {
+      return error(
+        "Review status callbacks are only accepted for a review session's repository",
+        403
+      );
+    }
+    callbackContext = reviewContextResult.data;
+  } else if (mayAttachCallbackContext(ctx) && body.callbackContext !== undefined) {
     const callbackContextResult = callbackContextSchema.safeParse(body.callbackContext);
     if (!callbackContextResult.success) {
       return error("Invalid callbackContext", 400);
@@ -111,7 +147,9 @@ export async function handleSessionPrompt(
         (ctx.principal?.kind === "service" &&
           ctx.principal.service === "slack-bot" &&
           !!ctx.principal.actor)),
-    source: body.source || "web",
+    // A token's prompts (the hosted MCP server's included) are not the web composer's,
+    // whatever source the body asserts: merged turns and queue rules tell them apart.
+    source: ctx.principal?.kind === "personal-access-token" ? "api" : body.source || "web",
     model: body.model,
     reasoningEffort: body.reasoningEffort,
     attachments,
@@ -159,6 +197,7 @@ sessionPromptRoutes.post(
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
     authorization: requireSession("collaborate"),
+    personalAccessTokens: "accept",
   }),
   (c) => dispatchSession(c, handleSessionPrompt)
 );

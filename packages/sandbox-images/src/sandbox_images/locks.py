@@ -17,13 +17,13 @@ def update_locks(root: Path, *, check: bool = False) -> None:
     tools = read_json(package / "toolchain.json")
     manifests = {
         "tools": {
-            "opencode-ai": tools["opencode"],
-            "@opencode-ai/plugin": tools["opencode"],
-            "zod": tools["zod"],
+            "@opencode/cli": tools["opencode"],
             "pnpm": tools["pnpm"],
             "bun": tools["bun"],
+            # Chrome DevTools for what agent-browser can't do (why a page is slow, memory, Lighthouse, CSS),
+            # attached to agent-browser's Chrome; the agent-browser skill says how.
+            "chrome-devtools-mcp": tools["chromeDevtoolsMcp"],
         },
-        "plugins": {"@opencode-ai/plugin": tools["opencode"]},
     }
     generated = {}
     for name, dependencies in manifests.items():

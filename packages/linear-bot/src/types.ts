@@ -3,13 +3,12 @@
  */
 
 import type { ControlPlaneFetcher } from "@open-inspect/shared/service-auth";
-import type { ClassificationEnv } from "@open-inspect/shared/classification";
 import { z } from "zod";
 
 /**
  * Cloudflare Worker environment bindings.
  */
-export interface Env extends ClassificationEnv {
+export interface Env {
   // KV namespace for config, runtime-token cache, and issue-to-session mapping
   LINEAR_KV: KVNamespace;
 
@@ -134,7 +133,7 @@ export type IssueSession = z.infer<typeof issueSessionSchema>;
 const linearNameSchema = z.object({ id: z.string(), name: z.string() });
 const linearCommentSchema = z.object({
   body: z.string(),
-  user: z.object({ name: z.string() }).nullable().optional(),
+  user: z.object({ id: z.string().optional(), name: z.string() }).nullable().optional(),
 });
 
 const linearIssueDetailsSchema = z

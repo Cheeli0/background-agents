@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import {
@@ -226,7 +227,7 @@ describe("Integration settings API", () => {
         {
           method: "PUT",
           body: JSON.stringify({
-            settings: { model: "anthropic/claude-opus-5-5", reasoningEffort: "high" },
+            settings: { model: TEST_MODELS.reasoning, reasoningEffort: "high" },
           }),
         }
       );
@@ -241,7 +242,7 @@ describe("Integration settings API", () => {
         repo: string;
         settings: { model: string; reasoningEffort: string };
       }>();
-      expect(getBody.settings.model).toBe("anthropic/claude-opus-5-5");
+      expect(getBody.settings.model).toBe(TEST_MODELS.reasoning);
       expect(getBody.settings.reasoningEffort).toBe("high");
 
       // List all
@@ -314,7 +315,7 @@ describe("Integration settings API", () => {
       await serviceFetch("https://test.local/integration-settings/github/repos/acme/widgets", {
         method: "PUT",
         body: JSON.stringify({
-          settings: { model: "anthropic/claude-opus-5-5", reasoningEffort: "high" },
+          settings: { model: TEST_MODELS.reasoning, reasoningEffort: "high" },
         }),
       });
 
@@ -331,7 +332,7 @@ describe("Integration settings API", () => {
           enabledRepos: string[];
         };
       }>();
-      expect(body.config.model).toBe("anthropic/claude-opus-5-5");
+      expect(body.config.model).toBe(TEST_MODELS.reasoning);
       expect(body.config.reasoningEffort).toBe("high");
       expect(body.config.autoReviewOnOpen).toBe(false);
       expect(body.config.enabledRepos).toEqual(["acme/widgets"]);
@@ -348,6 +349,7 @@ describe("Integration settings API", () => {
           autoReviewOnOpen: boolean;
           enabledRepos: string[] | null;
           allowedTriggerUsers: string[] | null;
+          additionalTriggerUsers: string[];
           codeReviewInstructions: string | null;
           commentActionInstructions: string | null;
         };
@@ -356,8 +358,30 @@ describe("Integration settings API", () => {
       expect(body.config.autoReviewOnOpen).toBe(true);
       expect(body.config.enabledRepos).toBeNull();
       expect(body.config.allowedTriggerUsers).toBeNull();
+      expect(body.config.additionalTriggerUsers).toEqual([]);
       expect(body.config.codeReviewInstructions).toBeNull();
       expect(body.config.commentActionInstructions).toBeNull();
+    });
+
+    it("returns additionalTriggerUsers in resolved config from defaults", async () => {
+      await serviceFetch("https://test.local/integration-settings/github", {
+        method: "PUT",
+        body: JSON.stringify({
+          settings: {
+            defaults: { additionalTriggerUsers: ["My-App[bot]"] },
+          },
+        }),
+      });
+
+      const res = await serviceFetch(
+        "https://test.local/integration-settings/github/resolved/acme/widgets"
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json<{
+        config: { allowedTriggerUsers: string[] | null; additionalTriggerUsers: string[] };
+      }>();
+      expect(body.config.allowedTriggerUsers).toBeNull();
+      expect(body.config.additionalTriggerUsers).toEqual(["my-app[bot]"]);
     });
 
     it("returns allowedTriggerUsers in resolved config from defaults", async () => {
@@ -465,7 +489,8 @@ describe("Integration settings API", () => {
           settings: {
             enabledRepos: ["acme/widgets"],
             defaults: {
-              model: "anthropic/claude-sonnet-5-5",
+              classificationModel: TEST_MODELS.default,
+              model: TEST_MODELS.reasoning,
               reasoningEffort: "high",
               allowUserPreferenceOverride: true,
               allowLabelModelOverride: true,
@@ -501,7 +526,7 @@ describe("Integration settings API", () => {
         };
       }>();
 
-      expect(body.config.model).toBe("anthropic/claude-sonnet-5-5");
+      expect(body.config.model).toBe(TEST_MODELS.reasoning);
       expect(body.config.reasoningEffort).toBe("high");
       expect(body.config.allowUserPreferenceOverride).toBe(false);
       expect(body.config.allowLabelModelOverride).toBe(true);

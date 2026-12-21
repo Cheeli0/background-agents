@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useNow } from "@/hooks/use-now";
 import { toast } from "sonner";
 import {
+  DEFAULT_OAUTH_CLIENT_IDS,
+  isOAuthClientIdUrl,
   isPersonalAccessTokenGrantable,
   PERSONAL_ACCESS_TOKEN_GRANTABLE_PERMISSIONS,
   personalAccessTokenEffectiveExpiry,
   type PersonalAccessTokenPolicy,
-  type PersonalAccessTokenPolicySnapshot,
   type WorkspacePersonalAccessToken,
 } from "@open-inspect/shared/types/personal-access-tokens";
 import {
@@ -17,6 +18,7 @@ import {
   saveWorkspacePersonalAccessTokenPolicy,
   useWorkspacePersonalAccessTokenPolicy,
   useWorkspacePersonalAccessTokens,
+  type WorkspaceApiPolicy,
 } from "@/hooks/use-workspace-personal-access-tokens";
 import { personalAccessTokenPermissionLabel } from "@/lib/personal-access-token-permissions";
 import { formatLastUsed, formatTokenExpiry } from "@/lib/personal-access-token-display";
@@ -24,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RadioCard } from "@/components/ui/form-controls";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,8 +37,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { OAuthClientBadge } from "./oauth-client-badge";
 import { PersonalAccessTokenPermissionPicker } from "./personal-access-token-permission-picker";
 import { useSettingsUnsavedChanges } from "./settings-navigation-guard";
+import { hostedMcpUrl } from "@/lib/hosted-mcp";
 
 /** Lifetime caps an administrator can choose besides none (the system maximum), longest first. */
 const LIFETIME_CAP_DAYS: readonly number[] = [180, 90, 30, 7];
@@ -65,13 +70,28 @@ function ownerLabel(owner: WorkspacePersonalAccessToken["owner"]): string {
   return owner.displayName ?? owner.email ?? owner.userId;
 }
 
-/** The rules of a policy snapshot, without its revision and authorship. */
-function rulesOf(policy: PersonalAccessTokenPolicy): PersonalAccessTokenPolicy {
+/**
+ * The rules of a policy snapshot, without its revision and authorship. The MCP and OAuth switches
+ * and the OAuth app list are left out when the control plane did not send them, so saving never
+ * names a field it would refuse.
+ */
+function rulesOf(policy: WorkspaceApiPolicy): PersonalAccessTokenPolicy {
   return {
     enabled: policy.enabled,
+    ...(policy.mcpEnabled === undefined ? {} : { mcpEnabled: policy.mcpEnabled }),
+    ...(policy.oauthEnabled === undefined ? {} : { oauthEnabled: policy.oauthEnabled }),
+    ...(policy.oauthClientIds === undefined ? {} : { oauthClientIds: policy.oauthClientIds }),
     maxLifetimeDays: policy.maxLifetimeDays,
     allowedPermissions: policy.allowedPermissions,
   };
+}
+
+/** One client ID per line, as an administrator types them. */
+function parseOAuthClientIds(text: string): string[] {
+  return text
+    .split(/\s+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 function samePolicy(a: PersonalAccessTokenPolicy, b: PersonalAccessTokenPolicy): boolean {
@@ -94,35 +114,57 @@ function PolicySection() {
   // revision, so a policy someone else saved meanwhile is refused rather than overwritten, and a
   // revalidation never replaces the edits. Null while the form shows the loaded policy.
   const [editing, setEditing] = useState<{
-    base: PersonalAccessTokenPolicySnapshot;
+    base: WorkspaceApiPolicy;
     draft: PersonalAccessTokenPolicy;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  // The client list as typed while it is being edited, so a half-typed line is not reformatted
+  // under the cursor; null shows the draft's list. Cleared with every edit, so a discarded,
+  // superseded, or saved list never lingers in the box.
+  const [clientIdsText, setClientIdsText] = useState<string | null>(null);
   const dirty = editing !== null && !samePolicy(editing.draft, rulesOf(editing.base));
 
   // A policy edit is easy to lose and decides what every member's tokens can do, so leaving with
   // unsaved or still-saving changes asks first, as the other workspace policies do.
   useSettingsUnsavedChanges(dirty || saving);
+  const webOrigin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => null
+  );
 
   if (loading) return <div className="text-sm text-muted-foreground">Loading...</div>;
   if (error || !policy) {
-    return <div className="text-sm text-destructive">Failed to load the access token policy.</div>;
+    return <div className="text-sm text-destructive">Failed to load the API policy.</div>;
   }
 
   const loaded = policy;
   const shown = editing?.base ?? loaded;
   const draft = editing?.draft ?? rulesOf(loaded);
   const lifetimeCaps = lifetimeCapChoices(shown.maxLifetimeDays);
+  const mcpUrl = hostedMcpUrl(webOrigin);
   const ceiling = new Set(draft.allowedPermissions?.filter(isPersonalAccessTokenGrantable) ?? []);
+  // MCP clients sign in with OAuth, so sign-in is on whenever they are allowed.
+  const signInOn = draft.oauthEnabled !== false || draft.mcpEnabled !== false;
 
   function edit(next: PersonalAccessTokenPolicy) {
     setEditing((current) => ({ base: current?.base ?? loaded, draft: next }));
+  }
+
+  function resetEdits() {
+    setEditing(null);
+    setClientIdsText(null);
   }
 
   async function save() {
     if (!editing) return;
     if (editing.draft.enabled && editing.draft.allowedPermissions?.length === 0) {
       toast.error("Allow at least one permission, or turn tokens off instead");
+      return;
+    }
+    const invalidClient = editing.draft.oauthClientIds?.find((id) => !isOAuthClientIdUrl(id));
+    if (invalidClient !== undefined) {
+      toast.error(`${invalidClient} is not the HTTPS URL of an app's client metadata document`);
       return;
     }
     setSaving(true);
@@ -133,14 +175,14 @@ function PolicySection() {
       );
       if (result.status === "conflict") {
         // Show the policy someone else saved, rather than let a second save overwrite it unseen.
-        setEditing(null);
+        resetEdits();
         await mutate();
         toast.error("Someone else changed the policy. Review it, then make your changes again.");
         return;
       }
       await mutate(result.policy, { revalidate: false });
-      setEditing(null);
-      toast.success("Access token policy saved");
+      resetEdits();
+      toast.success("API policy saved");
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : "Failed to save the policy");
     } finally {
@@ -151,12 +193,13 @@ function PolicySection() {
   return (
     <section aria-labelledby="access-token-policy-heading">
       <h2 id="access-token-policy-heading" className="mb-1 text-xl font-semibold text-foreground">
-        Access token policy
+        API policy
       </h2>
       <p className="mb-6 text-sm text-muted-foreground">
-        Rules for every member&apos;s personal access tokens. Changes apply to existing tokens at
-        once: turning tokens off stops all of them, a shorter lifetime expires older tokens early,
-        and a narrower set of permissions narrows every token&apos;s grant.
+        Rules for API access with every member&apos;s personal access tokens, including over MCP.
+        Changes apply to existing tokens at once: turning tokens off stops all of them, a shorter
+        lifetime expires older tokens early, and a narrower set of permissions narrows every
+        token&apos;s grant.
       </p>
 
       {/* Inert while a save is in flight, so nothing edited then is lost when it completes. */}
@@ -176,6 +219,77 @@ function PolicySection() {
             onCheckedChange={(enabled) => edit({ ...draft, enabled })}
           />
         </div>
+
+        {draft.mcpEnabled !== undefined && (
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <label htmlFor="hosted-mcp-enabled" className="text-sm font-medium text-foreground">
+                Allow MCP clients
+              </label>
+              <p className="text-xs text-muted-foreground">
+                {mcpUrl ? (
+                  <>
+                    Members connect an MCP client to <code>{mcpUrl}</code> with an access
+                    token.{" "}
+                  </>
+                ) : (
+                  "Members connect an MCP client to /mcp with an access token. "
+                )}
+                Members can also sign an MCP client in with OAuth, which issues it an access token.
+                Off answers the MCP server as though it did not exist; tokens keep working with the
+                API.
+              </p>
+            </div>
+            <Switch
+              id="hosted-mcp-enabled"
+              checked={draft.mcpEnabled}
+              onCheckedChange={(mcpEnabled) =>
+                edit({
+                  ...draft,
+                  mcpEnabled,
+                  // Allowing MCP clients allows the sign-in they use.
+                  ...(mcpEnabled && draft.oauthEnabled !== undefined ? { oauthEnabled: true } : {}),
+                })
+              }
+            />
+          </div>
+        )}
+
+        {draft.oauthEnabled !== undefined && (
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <label
+                htmlFor="oauth-sign-in-enabled"
+                className="text-sm font-medium text-foreground"
+              >
+                Allow OAuth sign-in
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Members can sign in the apps listed below with OAuth, which issues the app an access
+                token for the API.{" "}
+                {draft.mcpEnabled
+                  ? "MCP clients sign in this way, so it stays on while they are allowed."
+                  : "Off refuses sign-in and stops every token issued through it; tokens made in Settings keep working."}
+              </p>
+            </div>
+            <Switch
+              id="oauth-sign-in-enabled"
+              checked={signInOn}
+              disabled={draft.mcpEnabled === true}
+              onCheckedChange={(oauthEnabled) => edit({ ...draft, oauthEnabled })}
+            />
+          </div>
+        )}
+
+        {draft.oauthClientIds !== undefined && (
+          <OAuthClientsField
+            clientIds={draft.oauthClientIds}
+            text={clientIdsText}
+            disabled={!signInOn}
+            onTextChange={setClientIdsText}
+            onChange={(oauthClientIds) => edit({ ...draft, oauthClientIds })}
+          />
+        )}
 
         <fieldset>
           <legend className="text-sm font-medium text-foreground">Longest lifetime</legend>
@@ -241,13 +355,75 @@ function PolicySection() {
             {saving ? "Saving..." : "Save policy"}
           </Button>
           {dirty && (
-            <Button size="sm" variant="outline" onClick={() => setEditing(null)}>
+            <Button size="sm" variant="outline" onClick={resetEdits}>
               Discard changes
             </Button>
           )}
         </div>
       </fieldset>
     </section>
+  );
+}
+
+/**
+ * The apps members may sign in to with OAuth, each named by the URL of its client ID metadata
+ * document. Only these are ever fetched, so the list is also what this deployment will contact.
+ */
+function OAuthClientsField({
+  clientIds,
+  text: typed,
+  disabled,
+  onTextChange,
+  onChange,
+}: {
+  clientIds: string[] | null;
+  /** The list as typed, or null to show `clientIds` (the defaults when that is null). */
+  text: string | null;
+  disabled: boolean;
+  onTextChange: (text: string) => void;
+  onChange: (clientIds: string[] | null) => void;
+}) {
+  const text = typed ?? (clientIds ?? DEFAULT_OAUTH_CLIENT_IDS).join("\n");
+  return (
+    <fieldset disabled={disabled}>
+      <legend className="text-sm font-medium text-foreground">Apps that can sign in</legend>
+      <p className="text-xs text-muted-foreground">
+        Apps, MCP clients among them, identify themselves by the URL of a client metadata document.
+        Members can sign in only the apps listed here.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <RadioCard
+          name="oauth-clients"
+          label="Claude (default)"
+          description="claude.ai, Claude Desktop and mobile, and Claude Code"
+          checked={clientIds === null}
+          onChange={() => onChange(null)}
+        />
+        <RadioCard
+          name="oauth-clients"
+          label="Only these apps"
+          checked={clientIds !== null}
+          onChange={() => onChange(parseOAuthClientIds(text))}
+        />
+      </div>
+      {clientIds !== null && (
+        <div className="mt-3">
+          <label htmlFor="oauth-client-ids" className="text-xs text-muted-foreground">
+            Client metadata document URLs, one per line
+          </label>
+          <Textarea
+            id="oauth-client-ids"
+            className="mt-1 font-mono text-xs"
+            rows={4}
+            value={text}
+            onChange={(event) => {
+              onTextChange(event.target.value);
+              onChange(parseOAuthClientIds(event.target.value));
+            }}
+          />
+        </div>
+      )}
+    </fieldset>
   );
 }
 
@@ -314,6 +490,7 @@ function TokensSection() {
                       <code className="font-mono text-xs text-muted-foreground">
                         {token.displayPrefix}…
                       </code>
+                      {token.oauthClientId && <OAuthClientBadge clientId={token.oauthClientId} />}
                       {expiresAt <= now && (
                         <Badge className="bg-destructive-muted text-destructive">Expired</Badge>
                       )}
@@ -376,7 +553,11 @@ function TokensSection() {
               {revocation?.kind === "member"
                 ? `Every token ${ownerLabel(revocation.owner)} holds stops working immediately.`
                 : revocation?.kind === "token"
-                  ? `${revocation.token.name}, held by ${ownerLabel(revocation.token.owner)}, stops working immediately.`
+                  ? `${revocation.token.name}, held by ${ownerLabel(revocation.token.owner)}, stops working immediately. ${
+                      revocation.token.oauthClientId
+                        ? "Whatever is using it will need to sign in again."
+                        : "Anything using it will need a new token."
+                    }`
                   : null}
             </AlertDialogDescription>
           </AlertDialogHeader>

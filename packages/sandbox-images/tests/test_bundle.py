@@ -1,5 +1,6 @@
 """Shared payload staging and conservative build invalidation."""
 
+import ast
 import json
 import os
 import re
@@ -37,7 +38,7 @@ def checkout(tmp_path):
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_runtime_user_global_pnpm_commands_are_on_path(provider):
     environment = plan_image(REPO_ROOT, provider)["runtimeEnv"]
-    assert environment["PNPM_HOME"] in environment["PATH"].split(":")
+    assert f"{environment['PNPM_HOME']}/bin" in environment["PATH"].split(":")
     assert "VIRTUAL_ENV" not in environment
 
 
@@ -47,7 +48,15 @@ def test_image_bin_directory_heads_the_launch_path(provider):
     assert environment["PATH"].split(":")[0] == "/opt/openinspect/bin"
     tools = (REPO_ROOT / "packages/sandbox-images/install/tools.sh").read_text()
     languages = (REPO_ROOT / "packages/sandbox-images/install/languages.sh").read_text()
-    for command in ("agent-browser", "code-server", "ttyd", "rg", "google-chrome", "codex"):
+    for command in (
+        "agent-browser",
+        "code-server",
+        "ttyd",
+        "rg",
+        "google-chrome",
+        "codex",
+        "opencode",
+    ):
         assert f"/opt/openinspect/bin/{command}" in tools
     assert '"/opt/openinspect/bin/$command"' in languages
 
@@ -55,18 +64,91 @@ def test_image_bin_directory_heads_the_launch_path(provider):
 def test_binary_checksum_and_minimum_tool_version_are_required():
     tools = json.loads((REPO_ROOT / "packages/sandbox-images/toolchain.json").read_text())
     validate_toolchain(tools)
-    tools["opencode"] = "1.18.14"
-    with pytest.raises(ValueError, match="OpenCode"):
+    tools["opencode"] = "2.2.4"
+    with pytest.raises(ValueError, match="minimum"):
         validate_toolchain(tools)
-    tools["opencode"] = "1.18.29"
+    tools["opencode"] = "3.0.0"
+    tools["opencodeMinimum"] = "1.19.5"
+    with pytest.raises(ValueError, match="OpenCode 2 release"):
+        validate_toolchain(tools)
+    tools["opencode"] = tools["opencodeMinimum"] = "2.2.5"
     del tools["agentBrowserSha256"]
     with pytest.raises(ValueError, match="agent-browser"):
         validate_toolchain(tools)
 
 
+def test_every_pinned_tool_has_a_reference_url():
+    tools = json.loads((REPO_ROOT / "packages/sandbox-images/toolchain.json").read_text())
+    del tools["references"]["pnpm"]
+    with pytest.raises(ValueError, match="reference URL: pnpm"):
+        validate_toolchain(tools)
+    tools["references"]["pnpm"] = "http://example.com/pnpm"
+    with pytest.raises(ValueError, match="Invalid image tool reference: pnpm"):
+        validate_toolchain(tools)
+    tools["references"]["pnpm"] = "https://www.npmjs.com/package/pnpm"
+    tools["references"]["unpinned"] = "https://example.com"
+    with pytest.raises(ValueError, match="Invalid image tool reference: unpinned"):
+        validate_toolchain(tools)
+
+
+def test_chrome_devtools_requires_an_exact_version():
+    tools = json.loads((REPO_ROOT / "packages/sandbox-images/toolchain.json").read_text())
+    tools["chromeDevtoolsMcp"] = "^1.15.0"
+    with pytest.raises(ValueError, match="exact release versions"):
+        validate_toolchain(tools)
+
+
+# Chrome DevTools inspects agent-browser's Chrome for the agent (console, network bodies, performance traces). It is
+# installed from the reviewed npm lock at the pinned version and linked like the other pinned tools.
+def test_chrome_devtools_installs_from_the_lock_at_its_pin():
+    tools = json.loads((REPO_ROOT / "packages/sandbox-images/toolchain.json").read_text())
+    for name in ("package.json", "package-lock.json"):
+        manifest = json.loads(
+            (REPO_ROOT / "packages/sandbox-images/locks/tools" / name).read_text()
+        )
+        dependencies = manifest.get("dependencies") or manifest["packages"][""]["dependencies"]
+        assert dependencies["chrome-devtools-mcp"] == tools["chromeDevtoolsMcp"]
+    script = (REPO_ROOT / "packages/sandbox-images/install/tools.sh").read_text()
+    loop = next(line for line in script.splitlines() if line.startswith("for command in "))
+    commands = loop.removeprefix("for command in ").removesuffix("; do").split()
+    assert "chrome-devtools" in commands
+
+
+# By default it sends usage statistics to Google and posts trace URLs to Google's CrUX API.
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_chrome_devtools_sends_nothing_to_google(provider):
+    config = json.loads(
+        (REPO_ROOT / "packages/sandbox-images/install/chrome-devtools.json").read_text()
+    )
+    # Only these two. chrome-devtools-mcp 1.15.0 refuses executablePath (or channel) together with --wsEndpoint, and
+    # reads this file before every start, so a Chrome named here made the attach in the agent-browser skill fail.
+    assert config == {"usageStatistics": False, "performanceCrux": False}
+    filesystem = (REPO_ROOT / "packages/sandbox-images/install/filesystem.sh").read_text()
+    assert '"$OI_RUNTIME_HOME/.config/cd4a/config.json"' in filesystem
+    environment = plan_image(REPO_ROOT, provider)["runtimeEnv"]
+    assert environment["XDG_CONFIG_HOME"] == f"{environment['HOME']}/.config"
+
+
+# The runtime refuses to start a session when the image's baked settings name anything outside IMAGE_ENV_KEYS
+# (build-owned launch paths only). A key the plan adds there builds, passes the image checks, and then fails every
+# session, so the two lists are compared here.
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_runtime_accepts_every_baked_setting(provider):
+    source = (
+        REPO_ROOT / "packages/sandbox-runtime/src/sandbox_runtime/image_environment.py"
+    ).read_text()
+    assignment = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "IMAGE_ENV_KEYS"
+    )
+    accepted = ast.literal_eval(assignment.value.args[0])
+    assert set(plan_image(REPO_ROOT, provider)["runtimeEnv"]) <= accepted
+
+
 def test_npm_overrides_require_exact_versions():
     tools = json.loads((REPO_ROOT / "packages/sandbox-images/toolchain.json").read_text())
-    tools["npmOverrides"]["toml"] = "^5.0.1"
+    tools["npmOverrides"] = {"toml": "^5.0.1"}
     with pytest.raises(ValueError, match="exact release versions"):
         validate_toolchain(tools)
 
@@ -74,12 +156,15 @@ def test_npm_overrides_require_exact_versions():
 def test_lock_check_rejects_npm_lock_that_ignores_overrides(tmp_path):
     package = tmp_path / "packages/sandbox-images"
     shutil.copytree(REPO_ROOT / "packages/sandbox-images/locks", package / "locks")
-    shutil.copy(REPO_ROOT / "packages/sandbox-images/toolchain.json", package)
-    lock_path = package / "locks/tools/package-lock.json"
-    lock = json.loads(lock_path.read_text())
-    lock["packages"]["node_modules/toml"]["version"] = "4.3.0"
-    lock_path.write_text(json.dumps(lock))
-    with pytest.raises(ValueError, match=re.escape("tools npm lock resolves toml to 4.3.0")):
+    tools = json.loads((REPO_ROOT / "packages/sandbox-images/toolchain.json").read_text())
+    tools["npmOverrides"] = {"pnpm": "10.0.0"}
+    (package / "toolchain.json").write_text(json.dumps(tools))
+    manifest_path = package / "locks/tools/package.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["overrides"] = tools["npmOverrides"]
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    resolved = f"tools npm lock resolves pnpm to {tools['pnpm']}"
+    with pytest.raises(ValueError, match=re.escape(resolved)):
         update_locks(tmp_path, check=True)
 
 
@@ -104,6 +189,24 @@ def test_debian_installs_disable_recommended_packages():
 def test_debian_restores_shared_tmp_before_using_apt():
     script = (REPO_ROOT / "packages/sandbox-images/install/os/debian.sh").read_text()
     assert script.index("install -d -m 1777 /tmp") < script.index("apt-get update")
+
+
+# `npm ci --ignore-scripts` skips install scripts, so a package that needs one is left half-installed (pnpm 12's
+# `pnpm` stays a shebang-less placeholder that cannot be exec'd). Each such package needs its reviewed installer run.
+def test_tools_installs_run_every_install_script_by_hand():
+    lock = json.loads(
+        (REPO_ROOT / "packages/sandbox-images/locks/tools/package-lock.json").read_text()
+    )
+    script = (REPO_ROOT / "packages/sandbox-images/install/tools.sh").read_text()
+    assert "npm ci --ignore-scripts" in script
+    scripted = {
+        name.removeprefix("node_modules/")
+        for name, package in lock["packages"].items()
+        if package.get("hasInstallScript")
+    }
+    assert {"pnpm", "bun", "@opencode/cli"} <= scripted
+    for name in scripted:
+        assert re.search(rf"^node node_modules/{re.escape(name)}/\S+\.m?js$", script, re.M), name
 
 
 def test_agent_browser_installs_as_checked_native_binary():

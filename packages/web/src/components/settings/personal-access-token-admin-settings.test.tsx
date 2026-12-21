@@ -66,6 +66,9 @@ beforeAll(() => {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const OPEN_POLICY: PersonalAccessTokenPolicySnapshot = {
   enabled: true,
+  mcpEnabled: true,
+  oauthEnabled: true,
+  oauthClientIds: null,
   maxLifetimeDays: null,
   allowedPermissions: null,
   revision: 3,
@@ -80,6 +83,7 @@ const MEMBER_TOKEN: WorkspacePersonalAccessToken = {
   createdAt: Date.now() - DAY_MS,
   lastUsedAt: null,
   expiresAt: Date.now() + 29 * DAY_MS,
+  oauthClientId: null,
   owner: { userId: "user-2", displayName: "Ada Member", email: "ada@example.com" },
 };
 
@@ -145,13 +149,155 @@ describe("PersonalAccessTokenAdminSettings", () => {
     await user.click(save);
 
     expect(hooks.save).toHaveBeenCalledWith(
-      { enabled: false, maxLifetimeDays: 30, allowedPermissions: ["sessions.read"] },
+      {
+        enabled: false,
+        maxLifetimeDays: 30,
+        allowedPermissions: ["sessions.read"],
+        mcpEnabled: true,
+        oauthEnabled: true,
+        oauthClientIds: null,
+      },
       3
     );
     await waitFor(() =>
       expect(hooks.mutatePolicy).toHaveBeenCalledWith(saved, { revalidate: false })
     );
-    expect(toast.success).toHaveBeenCalledWith("Access token policy saved");
+    expect(toast.success).toHaveBeenCalledWith("API policy saved");
+  });
+
+  it("turns MCP off on its own, leaving tokens working with the API", async () => {
+    hooks.save.mockResolvedValue({
+      status: "saved",
+      policy: { ...OPEN_POLICY, mcpEnabled: false, revision: 4 },
+    });
+    const user = userEvent.setup();
+    render(<PersonalAccessTokenAdminSettings />);
+
+    expect(screen.getByText(/\/mcp$/)).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Allow MCP clients" }));
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+
+    expect(hooks.save).toHaveBeenCalledWith(
+      {
+        enabled: true,
+        mcpEnabled: false,
+        oauthEnabled: true,
+        oauthClientIds: null,
+        maxLifetimeDays: null,
+        allowedPermissions: null,
+      },
+      3
+    );
+  });
+
+  it("turns OAuth sign-in off only while MCP clients are off", async () => {
+    hooks.save.mockResolvedValue({ status: "saved", policy: { ...OPEN_POLICY, revision: 4 } });
+    const user = userEvent.setup();
+    render(<PersonalAccessTokenAdminSettings />);
+    const signIn = () => screen.getByRole("switch", { name: "Allow OAuth sign-in" });
+
+    // MCP clients sign in with OAuth, so it stays on while they are allowed.
+    expect(signIn()).toBeChecked();
+    expect(signIn()).toBeDisabled();
+    await user.click(screen.getByRole("switch", { name: "Allow MCP clients" }));
+    expect(signIn()).toBeEnabled();
+    await user.click(signIn());
+    expect(signIn()).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /Claude \(default\)/ })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(hooks.save).toHaveBeenCalledWith(
+      expect.objectContaining({ mcpEnabled: false, oauthEnabled: false }),
+      3
+    );
+
+    // Allowing MCP clients again allows the sign-in they use.
+    await user.click(screen.getByRole("switch", { name: "Allow MCP clients" }));
+    expect(signIn()).toBeChecked();
+  });
+
+  it("lists the apps that may sign in with OAuth, defaulting to Claude's", async () => {
+    hooks.save.mockResolvedValue({ status: "saved", policy: { ...OPEN_POLICY, revision: 4 } });
+    const user = userEvent.setup();
+    render(<PersonalAccessTokenAdminSettings />);
+
+    expect(screen.getByRole("radio", { name: /Claude \(default\)/ })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: /Only these apps/ }));
+    const list = screen.getByLabelText(/Client metadata document URLs/);
+    // The defaults are the starting point for a list of one's own.
+    expect(list).toHaveValue(
+      "https://claude.ai/oauth/mcp-oauth-client-metadata\nhttps://claude.ai/oauth/claude-code-client-metadata"
+    );
+    await user.clear(list);
+    await user.type(list, "http://insecure.example/metadata");
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(hooks.save).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "http://insecure.example/metadata is not the HTTPS URL of an app's client metadata document"
+    );
+
+    await user.clear(list);
+    await user.type(list, "https://client.example/metadata{enter}https://other.example/oauth");
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(hooks.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oauthClientIds: ["https://client.example/metadata", "https://other.example/oauth"],
+      }),
+      3
+    );
+  });
+
+  it("shows the saved client list again after a discard or a conflicting save", async () => {
+    hooks.policy = { ...OPEN_POLICY, oauthClientIds: ["https://a.example/metadata"] };
+    hooks.save.mockResolvedValue({ status: "conflict" });
+    const user = userEvent.setup();
+    render(<PersonalAccessTokenAdminSettings />);
+    const list = () => screen.getByLabelText(/Client metadata document URLs/);
+    expect(list()).toHaveValue("https://a.example/metadata");
+
+    await user.clear(list());
+    await user.type(list(), "https://b.example/metadata");
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(list()).toHaveValue("https://a.example/metadata");
+
+    // A save that loses to another administrator's shows theirs, not the text just typed.
+    await user.clear(list());
+    await user.type(list(), "https://b.example/metadata");
+    hooks.policy = { ...OPEN_POLICY, oauthClientIds: ["https://c.example/metadata"], revision: 4 };
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    await waitFor(() => expect(list()).toHaveValue("https://c.example/metadata"));
+
+    // Then changing only the lifetime saves the list that is shown.
+    hooks.save.mockResolvedValue({ status: "saved", policy: hooks.policy });
+    await user.click(screen.getByRole("radio", { name: /30 days/ }));
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(hooks.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ oauthClientIds: ["https://c.example/metadata"] }),
+      4
+    );
+  });
+
+  it("hides the MCP switch for a control plane that predates it, and saves without it", async () => {
+    // Deploys can briefly pair this app with an older control plane, which refuses the field.
+    const {
+      mcpEnabled: _omitted,
+      oauthEnabled: _omittedToo,
+      oauthClientIds: _alsoOmitted,
+      ...older
+    } = OPEN_POLICY;
+    hooks.policy = older as typeof OPEN_POLICY;
+    hooks.save.mockResolvedValue({ status: "saved", policy: { ...older, revision: 4 } });
+    const user = userEvent.setup();
+    render(<PersonalAccessTokenAdminSettings />);
+
+    expect(screen.queryByRole("switch", { name: "Allow MCP clients" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Allow OAuth sign-in" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: /30 days/ }));
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+
+    expect(hooks.save).toHaveBeenCalledWith(
+      { enabled: true, maxLifetimeDays: 30, allowedPermissions: null },
+      3
+    );
   });
 
   it("refuses an empty permission ceiling unless tokens are turned off", async () => {
@@ -171,13 +317,20 @@ describe("PersonalAccessTokenAdminSettings", () => {
     await user.click(screen.getByRole("button", { name: "Save policy" }));
 
     expect(hooks.save).toHaveBeenCalledWith(
-      { enabled: false, maxLifetimeDays: null, allowedPermissions: [] },
+      {
+        enabled: false,
+        maxLifetimeDays: null,
+        allowedPermissions: [],
+        mcpEnabled: true,
+        oauthEnabled: true,
+        oauthClientIds: null,
+      },
       3
     );
     await waitFor(() =>
       expect(hooks.mutatePolicy).toHaveBeenCalledWith(saved, { revalidate: false })
     );
-    expect(toast.success).toHaveBeenCalledWith("Access token policy saved");
+    expect(toast.success).toHaveBeenCalledWith("API policy saved");
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -194,13 +347,20 @@ describe("PersonalAccessTokenAdminSettings", () => {
     await user.click(screen.getByRole("button", { name: "Save policy" }));
 
     expect(hooks.save).toHaveBeenCalledWith(
-      { enabled: false, maxLifetimeDays: 30, allowedPermissions: [] },
+      {
+        enabled: false,
+        maxLifetimeDays: 30,
+        allowedPermissions: [],
+        mcpEnabled: true,
+        oauthEnabled: true,
+        oauthClientIds: null,
+      },
       3
     );
     await waitFor(() =>
       expect(hooks.mutatePolicy).toHaveBeenCalledWith(saved, { revalidate: false })
     );
-    expect(toast.success).toHaveBeenCalledWith("Access token policy saved");
+    expect(toast.success).toHaveBeenCalledWith("API policy saved");
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -273,7 +433,14 @@ describe("PersonalAccessTokenAdminSettings", () => {
     await user.click(screen.getByRole("button", { name: "Save policy" }));
 
     expect(hooks.save).toHaveBeenCalledWith(
-      { enabled: true, maxLifetimeDays: 90, allowedPermissions: null },
+      {
+        enabled: true,
+        maxLifetimeDays: 90,
+        allowedPermissions: null,
+        mcpEnabled: true,
+        oauthEnabled: true,
+        oauthClientIds: null,
+      },
       3
     );
   });
@@ -343,6 +510,40 @@ describe("PersonalAccessTokenAdminSettings", () => {
 
     await waitFor(() => expect(hooks.revokeToken).toHaveBeenCalledWith("token-1"));
     expect(hooks.mutateTokens).toHaveBeenCalled();
+  });
+
+  it("marks a token issued to an app with the app's host, and says what revoking it means", async () => {
+    const clientId = "https://claude.ai/oauth/claude-code-client-metadata";
+    hooks.tokens = [
+      MEMBER_TOKEN,
+      { ...MEMBER_TOKEN, id: "token-2", name: "Claude Code (claude.ai)", oauthClientId: clientId },
+    ];
+    render(<PersonalAccessTokenAdminSettings />);
+
+    const list = within(screen.getByRole("list", { name: "Members' access tokens" }));
+    const marked = list.getAllByText(/^Issued to/);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toHaveTextContent("Issued to claude.ai");
+    expect(marked[0]).toHaveAttribute("title", clientId);
+
+    const user = userEvent.setup();
+    await user.click(
+      list.getByRole("button", { name: "Revoke Claude Code (claude.ai) of Ada Member" })
+    );
+    expect(
+      within(screen.getByRole("alertdialog")).getByText(
+        /Whatever is using it will need to sign in again\.$/
+      )
+    ).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" })
+    );
+    await user.click(list.getByRole("button", { name: "Revoke CI reader of Ada Member" }));
+    expect(
+      within(screen.getByRole("alertdialog")).getByText(
+        /Anything using it will need a new token\.$/
+      )
+    ).toBeInTheDocument();
   });
 
   it("revokes all of a member's tokens after confirmation", async () => {

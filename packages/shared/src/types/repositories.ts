@@ -111,26 +111,31 @@ export const repositoryInputSchema = repositoryPairInputSchema
 
 export type RepositoryInput = z.input<typeof repositoryInputSchema>;
 
-/** Repository list for create/update requests: bounded and duplicate-free. */
-export const repositoriesInputSchema = z
-  .array(repositoryInputSchema)
-  .max(MAX_TARGET_REPOSITORIES, {
-    message: `repositories must contain at most ${MAX_TARGET_REPOSITORIES} entries`,
-  })
-  .superRefine((repositories, ctx) => {
-    const seen = new Set<string>();
-    repositories.forEach((repository, index) => {
-      const key = `${repository.repoOwner}/${repository.repoName}`;
-      if (seen.has(key)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `duplicate repository: ${key}`,
-          path: [index],
-        });
-      }
-      seen.add(key);
+/** Repository list bounded to `maxEntries` and duplicate-free. */
+export function createRepositoriesInputSchema(maxEntries: number) {
+  return z
+    .array(repositoryInputSchema)
+    .max(maxEntries, {
+      message: `repositories must contain at most ${maxEntries} entries`,
+    })
+    .superRefine((repositories, ctx) => {
+      const seen = new Set<string>();
+      repositories.forEach((repository, index) => {
+        const key = `${repository.repoOwner}/${repository.repoName}`;
+        if (seen.has(key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `duplicate repository: ${key}`,
+            path: [index],
+          });
+        }
+        seen.add(key);
+      });
     });
-  });
+}
+
+/** Repository list for create/update requests: bounded and duplicate-free. */
+export const repositoriesInputSchema = createRepositoriesInputSchema(MAX_TARGET_REPOSITORIES);
 
 /**
  * Session flavor of the list: additionally rejects empty lists (the field is

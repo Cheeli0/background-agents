@@ -148,9 +148,10 @@ export type CallbackContext = z.infer<typeof callbackContextSchema>;
 
 /**
  * Sources a public prompt caller may assert. "automation" decides who opens a
- * PR, and it and "agent" are minted only on internal paths.
+ * PR, and it and "agent" are minted only on internal paths; "api" is set from a
+ * personal access token principal, never asserted.
  */
-export const publicPromptSourceSchema = messageSourceSchema.exclude(["automation", "agent"]);
+export const publicPromptSourceSchema = messageSourceSchema.exclude(["automation", "agent", "api"]);
 
 export const sendPromptRequestSchema = z
   .object({
@@ -349,6 +350,69 @@ export const sendPromptResponseSchema = z.object({
 
 export type SendPromptResponse = z.infer<typeof sendPromptResponseSchema>;
 
+/**
+ * Control-plane path the github-bot calls, actorless, once a review session exists and before
+ * prompting it: it records the session as its pull request's current review and cancels the one
+ * it replaced. Shared so the bot's URL and the route cannot drift apart.
+ */
+export const GITHUB_REVIEW_SUPERSEDE_PATH = "/github/reviews/supersede";
+
+export const githubReviewSupersedeRequestSchema = z.strictObject({
+  sessionId: z.string().trim().min(1).max(128),
+  repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  pullNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+
+export type GitHubReviewSupersedeRequest = z.infer<typeof githubReviewSupersedeRequestSchema>;
+
+export const githubReviewSupersedeResponseSchema = z.object({
+  /** Displaced reviews whose cancel succeeded (or that had already ended). */
+  cancelledSessionIds: z.array(z.string()),
+  /** Displaced reviews whose cancel failed; the next review of the pull request retries them. */
+  cancelPendingSessionIds: z.array(z.string()),
+});
+
+export type GitHubReviewSupersedeResponse = z.infer<typeof githubReviewSupersedeResponseSchema>;
+
+/** Error code of the 409 the control plane returns for a github-bot prompt to a displaced review. */
+export const REVIEW_SUPERSEDED_CODE = "review_superseded";
+
+/**
+ * Commit status context of a GitHub bot review. The bot writes it `pending` on the pull request's
+ * head when the review starts; the control plane replaces it when the review prompt ends. Fixed,
+ * so branch protection can require it.
+ */
+export const GITHUB_REVIEW_STATUS_CONTEXT = "open-inspect/review";
+
+/**
+ * The callback context the github-bot attaches to a review prompt whose `pending` commit status
+ * it wrote. The control plane accepts it only from the github-bot, for a review session's own
+ * repository, and replaces that status when the prompt ends.
+ */
+export const githubReviewCallbackContextSchema = z.strictObject({
+  source: z.literal("github_review"),
+  repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  repoOwner: z.string().min(1),
+  repoName: z.string().min(1),
+  /** The head commit the pending status was written on. */
+  headSha: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/),
+});
+
+export type GitHubReviewCallbackContext = z.infer<typeof githubReviewCallbackContextSchema>;
+
+/** The session page a review's commit status links to. */
+export function githubReviewStatusTargetUrl(webAppUrl: string, sessionId: string): string {
+  return `${webAppUrl.replace(/\/+$/, "")}/session/${encodeURIComponent(sessionId)}`;
+}
+
+/**
+ * Whether a review commit status was written for `sessionId`: its target is that session's page.
+ * Statuses have no compare-and-swap, so a writer uses this to leave a newer review's status alone.
+ */
+export function isGitHubReviewStatusOf(targetUrl: string | null, sessionId: string): boolean {
+  return targetUrl?.endsWith(`/session/${encodeURIComponent(sessionId)}`) ?? false;
+}
+
 /** @deprecated Import SessionListResponse from ./sessions. */
 export type ListSessionsResponse = SessionListResponse;
 
@@ -370,6 +434,11 @@ export const cancelChildSessionRequestSchema = z.object({
 });
 
 export type CancelChildSessionRequest = z.infer<typeof cancelChildSessionRequestSchema>;
+
+/** Trajectory events one child read returns when its `trajectoryLimit` is omitted. */
+export const DEFAULT_CHILD_TRAJECTORY_EVENT_LIMIT = 200;
+/** Largest `trajectoryLimit` one child read accepts. */
+export const MAX_CHILD_TRAJECTORY_EVENT_LIMIT = 1000;
 
 /** Returned by the child Durable Object's GET /internal/child-summary. */
 export interface ChildSessionFinalResponse extends AgentResponse {

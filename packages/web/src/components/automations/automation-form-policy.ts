@@ -1,8 +1,13 @@
 import { isValidTimeZone, validateAutomationCron } from "@open-inspect/shared/cron";
 import {
+  GITHUB_COMMAND_EVENT_TYPE,
+  buildGitHubCommandCondition,
   conditionRegistry,
+  getGitHubCommand,
+  githubEventSupportsCommitStatus,
   hasSlackActorIncludeList,
   hasValidSlackChannelCondition,
+  parseGitHubCommand,
   triggerSources,
   validateTriggerConditions,
   type AutomationTriggerType,
@@ -10,6 +15,7 @@ import {
   type TriggerConfig,
 } from "@open-inspect/shared/triggers";
 import {
+  DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS,
   MAX_AUTOMATION_NAME_LENGTH,
   validateAutomationTargetCounts,
   type Automation,
@@ -39,6 +45,14 @@ export interface AutomationFormValues {
   scheduleTz?: string;
   /** Launch retries; submitted for schedule triggers only. */
   maxRetries?: number;
+  /** Sandbox timeout override for every trigger type; null inherits. */
+  sandboxTimeoutMs?: number | null;
+  /** Firings allowed in flight at once; submitted for recurring schedule triggers only. */
+  maxConcurrentRuns?: number;
+  /** GitHub event triggers only: a new event cancels the run in progress for the same key. */
+  cancelInProgress?: boolean;
+  /** GitHub PR-event triggers only: commit status context, or null to post none. */
+  commitStatusContext?: string | null;
   instructions: string;
   triggerType: AutomationTriggerType;
   eventType?: string;
@@ -54,10 +68,24 @@ export interface AutomationTriggerDraft {
   scheduleOnceAt: string;
   scheduleTz: string;
   maxRetries: number;
+  maxConcurrentRuns: number;
   eventType: string;
+  /**
+   * Conditions besides the command's, which `githubCommand` stands for so the form edits it as
+   * its own field.
+   */
   conditions: TriggerCondition[];
+  /**
+   * GitHub command automations only: the slash command being edited, "" until typed. Null for
+   * every other trigger, including a plain GitHub event.
+   */
+  githubCommand: string | null;
   /** Slack triggers only: let other bots' messages trigger the automation. */
   includeBotMessages: boolean;
+  /** GitHub event triggers only: a new event replaces the run in progress. */
+  cancelInProgress: boolean;
+  /** GitHub PR-event triggers only: commit status context; empty posts none. */
+  commitStatusContext: string;
   sentryClientSecret: string;
 }
 
@@ -65,6 +93,8 @@ export interface AutomationAgentDraft {
   harness: HarnessId;
   model: string;
   reasoningEffort: string;
+  /** Time budget override for each run; null inherits the repository's sandbox timeout. */
+  sandboxTimeoutMs: number | null;
 }
 
 export interface AutomationFormDraft {
@@ -86,6 +116,7 @@ type AutomationFormInvalidReason =
   | "repository-required"
   | "event-type-required"
   | "invalid-conditions"
+  | "invalid-github-command"
   | "slack-channel-required"
   | "slack-bot-allow-list-required"
   | "sentry-secret-required";
@@ -94,7 +125,12 @@ export type AutomationFormEvaluation =
   | { valid: true; values: AutomationFormValues }
   | {
       valid: false;
-      reason: Exclude<AutomationFormInvalidReason, "invalid-conditions">;
+      reason: Exclude<AutomationFormInvalidReason, "invalid-conditions" | "invalid-github-command">;
+    }
+  | {
+      valid: false;
+      reason: "invalid-github-command";
+      commandError: string;
     }
   | {
       valid: false;
@@ -111,10 +147,26 @@ function toLocalDateTime(timestamp: number): string {
   return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+/** Drop only the condition standing for `command`, keeping any other command-shaped conditions. */
+function withoutFirstCommandCondition(
+  conditions: readonly TriggerCondition[],
+  command: string
+): TriggerCondition[] {
+  const index = conditions.findIndex(
+    (condition) => getGitHubCommand(GITHUB_COMMAND_EVENT_TYPE, [condition]) === command
+  );
+  return conditions.filter((_, i) => i !== index);
+}
+
 export function createAutomationFormDraft(
   initialValues: InitialAutomationFormValues = {}
 ): AutomationFormDraft {
   const harness = getValidHarnessOrDefault(initialValues.harness);
+  const storedConditions = initialValues.triggerConfig?.conditions ?? [];
+  const githubCommand =
+    initialValues.triggerType === "github_event"
+      ? getGitHubCommand(initialValues.eventType, storedConditions)
+      : null;
   return {
     name: initialValues.name ?? "",
     instructions: initialValues.instructions ?? "",
@@ -130,15 +182,23 @@ export function createAutomationFormDraft(
         initialValues.scheduleOnceAt != null ? toLocalDateTime(initialValues.scheduleOnceAt) : "",
       scheduleTz: initialValues.scheduleTz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
       maxRetries: initialValues.maxRetries ?? 0,
+      maxConcurrentRuns: initialValues.maxConcurrentRuns ?? DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS,
       eventType: initialValues.eventType ?? "",
-      conditions: initialValues.triggerConfig?.conditions ?? [],
+      conditions:
+        githubCommand === null
+          ? storedConditions
+          : withoutFirstCommandCondition(storedConditions, githubCommand),
+      githubCommand,
       includeBotMessages: initialValues.triggerConfig?.slack?.includeBotMessages === true,
+      cancelInProgress: initialValues.cancelInProgress === true,
+      commitStatusContext: initialValues.commitStatusContext ?? "",
       sentryClientSecret: "",
     },
     agent: {
       harness,
       model: initialValues.model ?? DEFAULT_MODEL,
       reasoningEffort: initialValues.reasoningEffort ?? "",
+      sandboxTimeoutMs: initialValues.sandboxTimeoutMs ?? null,
     },
   };
 }
@@ -157,6 +217,10 @@ export function automationToFormValues(automation: Automation): InitialAutomatio
     scheduleTz: automation.scheduleTz,
     scheduleOnceAt: automation.scheduleOnceAt ?? undefined,
     maxRetries: automation.maxRetries,
+    sandboxTimeoutMs: automation.sandboxTimeoutMs,
+    maxConcurrentRuns: automation.maxConcurrentRuns,
+    cancelInProgress: automation.cancelInProgress,
+    commitStatusContext: automation.commitStatusContext,
     instructions: automation.instructions,
     triggerType: automation.triggerType,
     eventType: automation.eventType ?? undefined,
@@ -282,15 +346,31 @@ export function requiresRepositoryContext(triggerType: AutomationTriggerType): b
   return triggerType === "github_event" || triggerType === "linear_event";
 }
 
+export function supportsMultipleTargets(triggerType: AutomationTriggerType): boolean {
+  return triggerType === "schedule" || triggerType === "github_event";
+}
+
 export function requiresEventType(triggerType: AutomationTriggerType): boolean {
   const source = triggerSources.find((candidate) => candidate.triggerType === triggerType);
   return Boolean(source?.supportsEventTypes && source.eventTypes.length > 0);
 }
 
+/**
+ * What the trigger type selector offers. A GitHub command is a GitHub event trigger whose
+ * event and filter the form fills in from a command.
+ */
+export type AutomationTriggerChoice = AutomationTriggerType | "github_command";
+
+export function triggerChoiceOf(trigger: AutomationTriggerDraft): AutomationTriggerChoice {
+  return trigger.githubCommand === null ? trigger.type : "github_command";
+}
+
 export function transitionAutomationTriggerType(
   trigger: AutomationTriggerDraft,
-  nextType: AutomationTriggerType
+  nextChoice: AutomationTriggerChoice
 ): AutomationTriggerDraft {
+  if (nextChoice === triggerChoiceOf(trigger)) return trigger;
+  const nextType = nextChoice === "github_command" ? "github_event" : nextChoice;
   const nextSource = triggerSources.find((candidate) => candidate.triggerType === nextType);
   const eventTypeStillValid = nextSource?.eventTypes.some(
     (eventType) => eventType.eventType === trigger.eventType
@@ -298,10 +378,29 @@ export function transitionAutomationTriggerType(
   return {
     ...trigger,
     type: nextType,
-    eventType: eventTypeStillValid ? trigger.eventType : "",
-    conditions: [],
+    eventType:
+      nextChoice === "github_command"
+        ? GITHUB_COMMAND_EVENT_TYPE
+        : eventTypeStillValid
+          ? trigger.eventType
+          : "",
+    // A command starts out limited to pull requests; the condition can be removed.
+    conditions:
+      nextChoice === "github_command"
+        ? [{ type: "comment_target", operator: "eq", value: "pull_request" }]
+        : [],
+    githubCommand: nextChoice === "github_command" ? "" : null,
     includeBotMessages: false,
+    cancelInProgress: nextChoice === "github_command" ? false : trigger.cancelInProgress,
   };
+}
+
+/** Every condition the trigger submits: its own filters plus the one standing for its command. */
+function triggerConditions(trigger: AutomationTriggerDraft): TriggerCondition[] {
+  const command = trigger.githubCommand === null ? null : parseGitHubCommand(trigger.githubCommand);
+  return command?.success
+    ? [buildGitHubCommandCondition(command.command), ...trigger.conditions]
+    : trigger.conditions;
 }
 
 function isValidEventType(triggerType: AutomationTriggerType, eventType: string): boolean {
@@ -379,10 +478,18 @@ function findInvalidEvaluation({
   ) {
     return { valid: false, reason: "event-type-required" };
   }
+  if (draft.trigger.githubCommand !== null) {
+    const command = parseGitHubCommand(draft.trigger.githubCommand);
+    if (!command.success) {
+      return { valid: false, reason: "invalid-github-command", commandError: command.error };
+    }
+  }
   const conditionErrors = validateTriggerConditions(
-    draft.trigger,
+    { ...draft.trigger, conditions: triggerConditions(draft.trigger) },
     conditionRegistry,
-    mode === "edit" ? originalTrigger : undefined
+    mode === "edit" && originalTrigger
+      ? { ...originalTrigger, conditions: triggerConditions(originalTrigger) }
+      : undefined
   );
   if (conditionErrors.length > 0) {
     return { valid: false, reason: "invalid-conditions", conditionErrors };
@@ -441,6 +548,7 @@ function buildSubmissionValues({
     reasoningEffort:
       effectiveReasoningEffort(draft.agent.harness, resolvedModel, draft.agent.reasoningEffort) ||
       null,
+    sandboxTimeoutMs: draft.agent.sandboxTimeoutMs,
     instructions: draft.instructions.trim(),
     triggerType: draft.trigger.type,
     providerSelections: draft.providerSelections,
@@ -452,7 +560,10 @@ function buildSubmissionValues({
       maxRetries: draft.trigger.maxRetries,
       ...(draft.trigger.scheduleMode === "once"
         ? { scheduleOnceAt }
-        : { scheduleCron: draft.trigger.scheduleCron }),
+        : {
+            scheduleCron: draft.trigger.scheduleCron,
+            maxConcurrentRuns: draft.trigger.maxConcurrentRuns,
+          }),
       scheduleTz:
         mode === "create" && draft.trigger.scheduleMode === "once"
           ? Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -460,11 +571,21 @@ function buildSubmissionValues({
     };
   }
 
-  values.triggerConfig = { conditions: draft.trigger.conditions };
+  values.triggerConfig = { conditions: triggerConditions(draft.trigger) };
   if (draft.trigger.type === "slack_event" && draft.trigger.includeBotMessages) {
     values.triggerConfig.slack = { includeBotMessages: true };
   }
   if (draft.trigger.eventType) values.eventType = draft.trigger.eventType;
+  if (draft.trigger.type === "github_event") {
+    values.cancelInProgress = draft.trigger.cancelInProgress;
+    // Sent as null when the event cannot carry one, so switching a reporting
+    // automation to another event clears its context instead of being refused.
+    const commitStatusContext = draft.trigger.commitStatusContext.trim();
+    values.commitStatusContext =
+      githubEventSupportsCommitStatus(draft.trigger.eventType) && commitStatusContext
+        ? commitStatusContext
+        : null;
+  }
   if (draft.trigger.type === "sentry" && mode === "create") {
     values.sentryClientSecret = draft.trigger.sentryClientSecret.trim();
   }

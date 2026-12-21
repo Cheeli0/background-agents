@@ -227,7 +227,7 @@ development environment.
 **What's in a sandbox:**
 
 - Debian Linux with common dev tools
-- Node.js 24, Python 3.12, git, curl
+- Node.js 24, Python 3.14, git, curl
 - Package managers: npm, pnpm, pip, uv
 - agent-browser CLI + headless Chrome (for browser automation)
 - OpenCode, the Claude Agent SDK, and the pinned Codex CLI (the coding agent harnesses)
@@ -259,9 +259,11 @@ can make HTTP requests and maintain WebSocket connections can participate.
   attachments, classifies repos, and posts results
 - **GitHub**: Bot that reviews PRs and responds to PR `@mentions`
 - **Linear**: Agent workflow that starts sessions from Linear issue activity
-- **MCP server**: Local stdio server (`packages/mcp-server`) that lets Claude Code or another MCP
-  client read sessions and automation runs, create and trigger automations, and import skills over
-  HTTP with a personal access token
+- **MCP server**: The web app serves MCP at `/mcp` (forwarding to the control plane), so Claude Code
+  or another MCP client can read sessions and automation runs, start and steer sessions, create and
+  trigger automations, and import skills, signing in with OAuth (which issues the client a personal
+  access token) or with a token the user creates. Each tool call is admitted by the API route it
+  reaches, exactly as a direct call with the token would be
 
 All clients see the same session state. Send a prompt from Slack or GitHub, watch the results on
 web. This works because state lives in the control plane, not the client.
@@ -746,8 +748,8 @@ You can configure environment variables (API keys, credentials) at global, team,
 environment scope. Precedence is global, then owning team when present, then the **session
 target's** secrets; later layers win collisions:
 
-- **Global secrets** apply to all sessions (e.g., `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`,
-  `ZHIPU_API_KEY`, `OPENCODE_API_KEY`)
+- **Global secrets** apply to all sessions (e.g., `NPM_TOKEN`); provider API keys such as
+  `ANTHROPIC_API_KEY` are reserved and managed under **Settings > Model Providers**
 - **Team secrets** apply to sessions owned by that team, overriding global values
 - **Repository secrets** apply to repository-targeted sessions and override global and team secrets
   with the same key; ad-hoc multi-repository sessions receive each selected repository's secrets,
@@ -760,49 +762,57 @@ target's** secrets; later layers win collisions:
 
 OpenAI and xAI subscription credentials are installation-wide provider accounts. Account rows store
 display, status, and optional external identity separately from credentials encrypted with
-`PROVIDER_ACCOUNTS_ENCRYPTION_KEY`. Each provider has an optional default account and an unattended
-mode that chooses the default account or API-key mode for Slack, GitHub, Linear, and unpinned
-automation runs.
+`PROVIDER_ACCOUNTS_ENCRYPTION_KEY`. A provider API key is also a `model_provider_accounts` row
+(`auth_kind = 'api_key'`), and a provider can hold any number of them. Each provider has an optional
+default connection (a subscription account or an API key) used by interactive and unattended
+sessions alike, plus a default API key used whenever a session needs a key
+(`model_provider_account_defaults.default_api_key_account_id`). A session with an explicitly chosen
+key records it (`session_model_provider_auth.api_key_account_id`), and the sandbox receives only
+that key. Resolution order: explicit selection, the default connection when the harness can use it
+(a key is always usable), then the default API key. The routes are
+`POST /model-providers/:provider/api-keys`, `PATCH`/`DELETE .../api-keys/:keyId`,
+`POST .../api-keys/verify` and `.../api-keys/:keyId/verify`,
+`PUT /model-provider-account-defaults/:provider` (default connection) and
+`PUT /model-provider-account-defaults/:provider/api-key` (default API key).
 
 The web groups OpenAI and xAI accounts from shared static provider IDs and display metadata; there
 is no provider-catalog endpoint. The control-plane adapter registry remains authoritative when an
 account is connected, selected, defaulted, or consumed.
 
 Session creation resolves every subscription provider once and persists an immutable provider
-account, API-key, or legacy scoped-OAuth auth row in D1, the sole authority for session provider
+account or API-key auth row in D1 for explicit selections, the sole authority for session provider
 auth. The session Durable Object remains authoritative for lifecycle and sandbox-token
 authentication but does not replicate provider-account bindings. An interactive session can follow
 provider policy, select an active account, or choose API-key mode. Automations can pin the same
 choices or resolve current defaults each run. Child sessions copy their parent's D1 auth rows, and
-later default changes do not move existing sessions between accounts.
+later default changes do not move existing sessions between accounts. The exception is a session
+resolved to the default API key without a pinned key (every provider): it stores no row and resolves
+the current default API key when its sandbox starts, so a later default change moves it. Explicit
+choices and subscription accounts chosen as the default stay pinned.
 
 In account mode, the sandbox receives a managed marker in place of the provider's credentials.
-Provider API keys and legacy OAuth fields for that provider are suppressed, except that a
-user-supplied API key stays readable by sandbox processes under `OPENINSPECT_USER_<KEY>`, a name no
-harness authenticates with. The runtime plugin calls the sandbox-authenticated
+Provider API keys for that provider are suppressed, and the withheld key is not exposed under
+another name. The runtime plugin calls the sandbox-authenticated
 `POST /sessions/:id/provider-auth/:provider/access-token` endpoint; the control plane reads the
 trusted D1 session binding using the sandbox-authenticated session ID, refreshes the encrypted
 account credential, and returns short-lived access with `Cache-Control: no-store`. Sandbox startup
-also reads the complete D1 auth snapshot and fails closed if it is unavailable or incomplete.
+also reads the D1 auth snapshot and fails closed if it is unavailable.
 
-Legacy scoped OAuth and provider accounts can coexist. Existing sessions remain pinned to legacy
-scoped OAuth. New sessions use an explicit choice, then a provider-account default, and otherwise
-retain legacy scoped OAuth or API-key behavior. Setting a default affects only future sessions;
-operators may remove legacy keys after legacy-bound sessions are no longer needed. See
+Legacy `OPENAI_OAUTH_*`/`XAI_OAUTH_*` secrets are no longer read; the admin migration moves global
+ones into accounts. New sessions use an explicit choice, then the provider defaults. See
 [Using OpenAI Models](./OPENAI_MODELS.md) and
 [Using Grok with a SuperGrok Subscription](./GROK_MODELS.md).
 
-> **LLM API keys** (e.g., `ANTHROPIC_API_KEY` for Claude models) are added as global secrets. A
-> deployment can instead configure `anthropic_api_key` in Terraform to inject one fleet-wide key
-> into Modal session sandboxes; a global secret of the same name takes precedence over it, and the
-> other providers read only the secret store.
+> **LLM API keys** (e.g., for Claude models) are connected under **Settings > Model Providers** and
+> stored encrypted in the provider store; they are global only. Scoped secrets cannot use the
+> provider key names (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and so on), and there is no
+> Terraform-level fleet-wide key.
 >
-> **Opt-in model providers**: DeepSeek models require `DEEPSEEK_API_KEY`, Kimi Coding Plan models
-> require `KIMI_API_KEY`, Z.AI Coding Plan models require `ZHIPU_API_KEY`, and OpenCode Zen and
-> OpenCode Go models require `OPENCODE_API_KEY` (Go also needs an active Go subscription on that
-> key), as a global secret with any sandbox provider. Other opt-in providers use the key listed in
-> [Available Models](./AVAILABLE_MODELS.md). SuperGrok models require an xAI provider account or
-> `XAI_API_KEY` mode. Opt-in providers must be enabled under **Settings > Models**.
+> **Opt-in model providers**: DeepSeek, Kimi Coding Plan, Z.AI Coding Plan, and OpenCode Zen and
+> OpenCode Go models each need their provider connected by API key under **Settings > Model
+> Providers** (Go also needs an active Go subscription on the OpenCode key), with any sandbox
+> provider. SuperGrok models require an xAI provider account or an xAI API key and must be enabled
+> under **Settings > Models**.
 
 See [Secrets Management](./SECRETS.md) for setup instructions.
 

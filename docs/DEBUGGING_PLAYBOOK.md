@@ -281,6 +281,13 @@ timestamp.
 | `vercel_sandbox.request` | info  | `endpoint`, `session_id`, `http_status`, `duration_ms`, `outcome`               | One per control-plane -> Vercel API call  |
 | `daytona.create_sandbox` | info  | `sandbox_id`, `target`, `duration_ms`, `outcome`                                | Daytona sandbox create/restore API result |
 
+#### Classification (`component: "classification"`)
+
+| Event                             | Level      | Key Fields                                                                                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classification.request`          | info, warn | `integration`, `provider`, `model`, `outcome`, `duration_ms`, `upstream_status`, `error_type`, `error`, `trace_id` | One per Slack or Linear classify call (`POST /integrations/{slack,linear}/classify`) that passes admission and body validation. Calls refused by admission (401, 403) or with an invalid body (400, including `classification.prompt_too_large`) log no event here. `outcome` is `success` or an error code; configuration errors (409, such as `classification_not_configured`, `provider_not_connected`, `provider_auth_failed` for a provider 401/403, or `classification_model_unavailable` for a provider 404: an unknown model or one the key can't access) log at info, provider and storage failures (502, 503) at warn. On a failed provider call, `error_type` says what went wrong: `timeout` (no answer, or the body stalled, within the request timeout), `network`, `http_status`, `non_json`, `malformed_response`, `no_tool_call`, `refusal`, `empty_content`, `output_truncated` (the output cap was reached before the answer, such as OpenAI reasoning that used `OPENAI_CLASSIFICATION_MAX_COMPLETION_TOKENS`), or `malformed_tool_output` (the answer failed validation). The prompt and the key are never logged |
+| `classification.prompt_too_large` | warn       | `integration`, `prompt_chars`, `max_prompt_chars`, `request_id`, `trace_id`                                        | Logged by the route (`component: "router:integration-classify"`) when a bot sends a prompt over `MAX_CLASSIFICATION_PROMPT_CHARS`. The call returns 400 `invalid_request` before classification, and the bot falls back to asking the requester with no admin notice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+
 ---
 
 ### Modal Infra (`service: "modal-infra"`)
@@ -415,9 +422,11 @@ phase completes, then attaches the harness and sends `ready`.
 
 #### Classifier (`component: "classifier"`)
 
-| Event                 | Level | Key Fields                                    | Description               |
-| --------------------- | ----- | --------------------------------------------- | ------------------------- |
-| `classifier.classify` | error | `trace_id`, `method`, `channel_id`, `outcome` | LLM classification failed |
+| Event                                  | Level             | Key Fields                                                                                                    | Description                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classifier.routing_rule_match`        | info              | `trace_id`, `target_id`, `keyword`                                                                            | A routing rule chose the target                                                                                                                                                                                                                                                                                                                    |
+| `classifier.channel_association_match` | info              | `trace_id`, `channel_id`, `target_id`                                                                         | A channel association chose the target                                                                                                                                                                                                                                                                                                             |
+| `classifier.classify`                  | info, warn, error | `trace_id`, `method`, `outcome`, `error_code`, `http_status`, `provider`, `model`, `confidence`, `channel_id` | Result of the control-plane classify call. info on success; warn for a configuration error (409, the thread gets an admin notice); error for any other failure, which falls back to the picker. The linear-bot logs the same event at the same levels, with `outcome` (the 409 code, or `error`), `http_status`, `error_message` and `duration_ms` |
 
 ---
 
@@ -598,8 +607,11 @@ service="slack-bot" msg="http.request" http_path="/events"
 # 2. Was it a duplicate?
 service="slack-bot" msg="slack.event.duplicate"
 
-# 3. Did classification succeed?
+# 3. Did classification succeed? (the control plane logs the provider call itself)
 service="slack-bot" msg="classifier.classify"
+service="control-plane" msg="classification.request" integration="slack"
+# A prompt over the size cap is rejected before classification and logs only this:
+service="control-plane" msg="classification.prompt_too_large" integration="slack"
 
 # 4. Was a session created?
 service="slack-bot" msg="control_plane.create_session" trace_id="<TRACE_ID>"
@@ -662,6 +674,22 @@ service="slack-bot" msg="control_plane.send_prompt"
 service="modal-infra" msg="opencode.crash"
   | group by exit_code, restart_count | count
 ```
+
+### "Google Vertex session fails with `Missing auth credential: Google Application Default Credentials`"
+
+OpenCode reports this one message for any Application Default Credentials (ADC) failure on
+`google-vertex/...` models, whatever the real cause: a missing or unreadable key file, a rejected or
+expired key, a service account without `roles/aiplatform.user`, or (for the keyless connection) a
+sandbox environment that provides no credentials. Do not read it as "no credential was configured".
+Check, in order:
+
+1. Which mode the session uses: a service account (`GOOGLE_VERTEX_CREDENTIALS_JSON` reaches the
+   sandbox and the runtime turns it into a restricted key file) or the keyless connection
+   (`GOOGLE_VERTEX_ADC_MANAGED=1`, no key injected; the sandbox must supply ADC itself).
+2. For a service account, run **Verify** under Settings > Model Providers. It exchanges the key and
+   makes a token-count request, and shows the real reason (role, API not enabled, bad key).
+3. Whether the project and location can serve the model; some Claude models exist only in certain
+   locations.
 
 ---
 

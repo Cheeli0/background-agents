@@ -17,10 +17,7 @@ import type { SessionVisibility } from "@open-inspect/shared/types/teams";
 import { visibleSessionsPredicate, type SessionReadScope } from "./session-visibility";
 import { assertD1QueryParameterLimit, MAX_D1_QUERY_PARAMETERS } from "./query-limits";
 import type { TeamsEnforcementMode } from "../authorization/teams-enforcement";
-import {
-  sessionModelProviderAuthSchema,
-  SUBSCRIPTION_PROVIDER_IDS,
-} from "@open-inspect/shared/types/provider-accounts";
+import { sessionModelProviderAuthSchema } from "@open-inspect/shared/types/provider-accounts";
 import type { Pinned } from "../session/pinned";
 import type { SessionSkillManifestInput } from "../session/skill-resolution";
 import {
@@ -53,6 +50,57 @@ import type { SqlDatabase, SqlStatement } from "./sql-database";
 import { z } from "zod";
 
 const CHILD_ADMISSION_LEASE_TTL_MS = 5 * 60 * 1000;
+
+/** Each per-session insert binds the session id twice: as the rows' session_id, and in its guard. */
+const SESSION_ID_BINDS_PER_SESSION_ROW_INSERT = 2;
+
+/** A session's cost on one UTC day; `dayIndex` is epoch milliseconds / `MS_PER_DAY`. */
+export interface SessionDailyCost {
+  dayIndex: number;
+  costUsd: number;
+}
+
+/** Turns that finished on one UTC day, and those of them that failed. */
+export interface SessionDailyTurnOutcome {
+  dayIndex: number;
+  turns: number;
+  failedTurns: number;
+  failedCostUsd: number;
+}
+
+export interface SessionFailedTurn {
+  messageId: string;
+  failedAt: number;
+  reason: string;
+  costUsd: number;
+}
+
+type SessionDailyUsage = SessionDailyCost & Omit<SessionDailyTurnOutcome, "dayIndex">;
+
+/** One row per day with cost or finished turns; days missing from one side are zero there. */
+export function mergeSessionDailyUsage(
+  costs: readonly SessionDailyCost[],
+  turns: readonly SessionDailyTurnOutcome[]
+): SessionDailyUsage[] {
+  const days = new Map<number, SessionDailyUsage>();
+  const day = (dayIndex: number) => {
+    let usage = days.get(dayIndex);
+    if (!usage) {
+      usage = { dayIndex, costUsd: 0, turns: 0, failedTurns: 0, failedCostUsd: 0 };
+      days.set(dayIndex, usage);
+    }
+    return usage;
+  };
+  for (const cost of costs) day(cost.dayIndex).costUsd = cost.costUsd;
+  for (const outcome of turns) {
+    Object.assign(day(outcome.dayIndex), {
+      turns: outcome.turns,
+      failedTurns: outcome.failedTurns,
+      failedCostUsd: outcome.failedCostUsd,
+    });
+  }
+  return [...days.values()].sort((a, b) => a.dayIndex - b.dayIndex);
+}
 
 export interface ChildAdmissionLease {
   token: string;
@@ -146,6 +194,7 @@ interface SessionModelProviderAuthRow {
   provider: string;
   auth_mode: string;
   provider_account_id: string | null;
+  api_key_account_id: string | null;
   selection_source: string;
   inherited_from_session_id: string | null;
 }
@@ -168,6 +217,7 @@ function toProviderAuth(row: SessionModelProviderAuthRow): SessionModelProviderA
     provider: row.provider,
     authMode: row.auth_mode,
     ...(row.provider_account_id ? { providerAccountId: row.provider_account_id } : {}),
+    ...(row.api_key_account_id ? { apiKeyAccountId: row.api_key_account_id } : {}),
     selectionSource: row.selection_source,
   });
   return {
@@ -176,15 +226,6 @@ function toProviderAuth(row: SessionModelProviderAuthRow): SessionModelProviderA
       ? { inheritedFromSessionId: row.inherited_from_session_id }
       : {}),
   };
-}
-
-function isCompleteProviderAuth(providerAuth: readonly SessionModelProviderAuthInput[]): boolean {
-  return (
-    providerAuth.length === SUBSCRIPTION_PROVIDER_IDS.length &&
-    SUBSCRIPTION_PROVIDER_IDS.every((provider) =>
-      providerAuth.some((auth) => auth.provider === provider)
-    )
-  );
 }
 
 function normalizeRepoIdentifier(value: string | null | undefined): string | null {
@@ -236,9 +277,6 @@ export class SessionIndexStore {
       if (providers.has(auth.provider))
         throw new Error(`Duplicate provider auth: ${auth.provider}`);
       providers.add(auth.provider);
-    }
-    if (session.providerAuth && !isCompleteProviderAuth(session.providerAuth)) {
-      throw new Error("Session provider auth snapshot must include every subscription provider");
     }
 
     const sessionStmt = this.db
@@ -299,12 +337,13 @@ export class SessionIndexStore {
       this.db
         .prepare(
           `INSERT INTO session_model_provider_auth (
-             session_id, provider, auth_mode, provider_account_id, selection_source,
-             inherited_from_session_id, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?)
+             session_id, provider, auth_mode, provider_account_id, api_key_account_id,
+             selection_source, inherited_from_session_id, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (session_id, provider) DO UPDATE SET
              auth_mode = excluded.auth_mode,
              provider_account_id = excluded.provider_account_id,
+             api_key_account_id = excluded.api_key_account_id,
              selection_source = excluded.selection_source,
              inherited_from_session_id = excluded.inherited_from_session_id,
              created_at = excluded.created_at`
@@ -314,6 +353,7 @@ export class SessionIndexStore {
           auth.provider,
           auth.authMode,
           "providerAccountId" in auth ? auth.providerAccountId : null,
+          "apiKeyAccountId" in auth ? (auth.apiKeyAccountId ?? null) : null,
           auth.selectionSource,
           auth.inheritedFromSessionId ?? null,
           session.createdAt
@@ -495,25 +535,18 @@ export class SessionIndexStore {
     return result;
   }
 
-  private async getProviderAuth(sessionId: string): Promise<SessionModelProviderAuthInput[]> {
+  /** Explicit selections only: a provider without a row uses the default API key. */
+  async getProviderAuth(sessionId: string): Promise<SessionModelProviderAuthInput[]> {
     const result = await this.db
       .prepare(
-        `SELECT provider, auth_mode, provider_account_id, selection_source,
+        `SELECT provider, auth_mode, provider_account_id, api_key_account_id, selection_source,
                 inherited_from_session_id
          FROM session_model_provider_auth
-         WHERE session_id = ? ORDER BY provider`
+         WHERE session_id = ? AND auth_mode <> 'legacy_scoped_oauth' ORDER BY provider`
       )
       .bind(sessionId)
       .all<SessionModelProviderAuthRow>();
     return (result.results ?? []).map(toProviderAuth);
-  }
-
-  async getCompleteProviderAuth(sessionId: string): Promise<SessionModelProviderAuthInput[]> {
-    const providerAuth = await this.getProviderAuth(sessionId);
-    if (!isCompleteProviderAuth(providerAuth)) {
-      throw new Error(`Session provider auth snapshot is incomplete for session ${sessionId}`);
-    }
-    return providerAuth;
   }
 
   async getProviderAuthForProvider(
@@ -522,10 +555,10 @@ export class SessionIndexStore {
   ): Promise<SessionModelProviderAuthInput | null> {
     const row = await this.db
       .prepare(
-        `SELECT provider, auth_mode, provider_account_id, selection_source,
+        `SELECT provider, auth_mode, provider_account_id, api_key_account_id, selection_source,
                 inherited_from_session_id
          FROM session_model_provider_auth
-         WHERE session_id = ? AND provider = ?`
+         WHERE session_id = ? AND provider = ? AND auth_mode <> 'legacy_scoped_oauth'`
       )
       .bind(sessionId, provider)
       .first<SessionModelProviderAuthRow>();
@@ -789,29 +822,90 @@ export class SessionIndexStore {
       reasoningTokens: number;
       cacheReadTokens: number;
       cacheWriteTokens: number;
+      dailyCosts: readonly SessionDailyCost[];
+      dailyTurnOutcomes: readonly SessionDailyTurnOutcome[];
+      failedTurns: readonly SessionFailedTurn[];
     }
   ): Promise<boolean> {
-    const result = await this.db
-      .prepare(
-        `UPDATE sessions SET total_cost = ?, active_duration_ms = ?, message_count = ?, pr_count = ?,
-           input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cache_read_tokens = ?,
-           cache_write_tokens = ?
-         WHERE id = ?`
-      )
-      .bind(
-        metrics.totalCost,
-        metrics.activeDurationMs,
-        metrics.messageCount,
-        metrics.prCount,
-        metrics.inputTokens,
-        metrics.outputTokens,
-        metrics.reasoningTokens,
-        metrics.cacheReadTokens,
-        metrics.cacheWriteTokens,
-        id
-      )
-      .run();
+    const [result] = await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE sessions SET total_cost = ?, active_duration_ms = ?, message_count = ?, pr_count = ?,
+             input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cache_read_tokens = ?,
+             cache_write_tokens = ?
+           WHERE id = ?`
+        )
+        .bind(
+          metrics.totalCost,
+          metrics.activeDurationMs,
+          metrics.messageCount,
+          metrics.prCount,
+          metrics.inputTokens,
+          metrics.outputTokens,
+          metrics.reasoningTokens,
+          metrics.cacheReadTokens,
+          metrics.cacheWriteTokens,
+          id
+        ),
+      this.db.prepare("DELETE FROM session_usage_daily WHERE session_id = ?").bind(id),
+      ...this.prepareSessionRowInserts(
+        id,
+        "session_usage_daily",
+        ["day_index", "cost_usd", "turns", "failed_turns", "failed_cost_usd"],
+        mergeSessionDailyUsage(metrics.dailyCosts, metrics.dailyTurnOutcomes).map((day) => [
+          day.dayIndex,
+          day.costUsd,
+          day.turns,
+          day.failedTurns,
+          day.failedCostUsd,
+        ])
+      ),
+      this.db.prepare("DELETE FROM session_failed_turns WHERE session_id = ?").bind(id),
+      ...this.prepareSessionRowInserts(
+        id,
+        "session_failed_turns",
+        ["message_id", "failed_at", "reason", "cost_usd"],
+        metrics.failedTurns.map((turn) => [
+          turn.messageId,
+          turn.failedAt,
+          turn.reason,
+          turn.costUsd,
+        ])
+      ),
+    ]);
     return (result.meta?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Inserts a session's rows in as few statements as D1's parameter limit allows. The guard skips
+   * them when the session row is gone, so a late projection cannot leave orphans behind.
+   */
+  private prepareSessionRowInserts(
+    id: string,
+    table: "session_usage_daily" | "session_failed_turns",
+    columns: readonly string[],
+    rows: readonly (readonly (string | number)[])[]
+  ): SqlStatement[] {
+    const rowsPerStatement = Math.floor(
+      (MAX_D1_QUERY_PARAMETERS - SESSION_ID_BINDS_PER_SESSION_ROW_INSERT) / columns.length
+    );
+    const placeholders = `(${columns.map(() => "?").join(", ")})`;
+    const values = columns.map((_, index) => `row.column${index + 1}`).join(", ");
+    const statements: SqlStatement[] = [];
+    for (let start = 0; start < rows.length; start += rowsPerStatement) {
+      const chunk = rows.slice(start, start + rowsPerStatement);
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO ${table} (session_id, ${columns.join(", ")})
+             SELECT ?, ${values}
+             FROM (VALUES ${chunk.map(() => placeholders).join(", ")}) row
+             WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?)`
+          )
+          .bind(id, ...chunk.flat(), id)
+      );
+    }
+    return statements;
   }
 
   /**

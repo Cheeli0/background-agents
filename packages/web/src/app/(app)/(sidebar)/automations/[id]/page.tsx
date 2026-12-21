@@ -3,13 +3,23 @@
 import { useState, use } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MAX_AUTOMATION_INVOCATION_LIST_LIMIT } from "@open-inspect/shared/types/automations";
+import { getGitHubCommand } from "@open-inspect/shared/triggers";
+import {
+  MAX_AUTOMATION_INVOCATION_LIST_LIMIT,
+  type Automation,
+} from "@open-inspect/shared/types/automations";
 import { describeAutomationSchedule } from "@/lib/automation-schedule";
 import { getReasoningConfig } from "@open-inspect/shared/models";
 import { CollapsedSidebarControls, useSidebarContext } from "@/components/sidebar-layout";
-import { useAutomation, useAutomationInvocations } from "@/hooks/use-automations";
+import {
+  useAutomation,
+  useAutomationInvocations,
+  useAutomationStats,
+} from "@/hooks/use-automations";
 import { useEnvironments } from "@/hooks/use-environments";
 import { RunHistory } from "@/components/automations/run-history";
+import { AutomationRecentStats } from "@/components/automations/automation-recent-stats";
+import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { AutomationDetailSkeleton } from "@/components/automations/automation-detail-skeleton";
 import { AutomationStatusBadge } from "@/components/automations/automation-status-badge";
 import { ConditionSummary } from "@/components/automations/condition-summary";
@@ -24,6 +34,21 @@ import { useAutomationScope } from "@/hooks/use-automation-scope";
 import { useCanCreateAutomation } from "@/hooks/use-can-create-automation";
 
 const HISTORY_PAGE_SIZE = 20;
+
+const TRIGGER_LABELS: Partial<Record<Automation["triggerType"], string>> = {
+  sentry: "Sentry Alert",
+  webhook: "Inbound Webhook",
+  github_event: "GitHub Event",
+  linear_event: "Linear Event",
+  slack_event: "Slack Message",
+};
+
+function describeTrigger(automation: Automation): string {
+  if (getGitHubCommand(automation.eventType, automation.triggerConfig?.conditions ?? []) !== null) {
+    return "GitHub Command";
+  }
+  return TRIGGER_LABELS[automation.triggerType] ?? automation.triggerType;
+}
 
 export default function AutomationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -50,6 +75,8 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
     total: totalInvocations,
     loading: loadingInvocations,
   } = useAutomationInvocations(id, historyLimit, 0);
+  const { stats, loading: loadingStats } = useAutomationStats(id);
+  const { hasPermission } = useCurrentUserAuthorization();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { act, actionError } = useAutomationActions();
   const reasoningLabel = automation
@@ -213,6 +240,12 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
             </div>
           </div>
 
+          <AutomationRecentStats
+            stats={stats}
+            loading={loadingStats}
+            showAnalyticsLink={hasPermission("analytics.read")}
+          />
+
           {/* Config section */}
           <div className="border border-border-muted rounded-md bg-background p-4 mb-8">
             <h2 className="text-lg font-medium text-foreground mb-3">Configuration</h2>
@@ -222,13 +255,7 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
                 <dd className="text-foreground">
                   {automation.triggerType === "schedule"
                     ? describeAutomationSchedule(automation)
-                    : {
-                        sentry: "Sentry Alert",
-                        webhook: "Inbound Webhook",
-                        github_event: "GitHub Event",
-                        linear_event: "Linear Event",
-                        slack_event: "Slack Message",
-                      }[automation.triggerType] || automation.triggerType}
+                    : describeTrigger(automation)}
                   {automation.eventType && (
                     <span className="text-muted-foreground ml-1">({automation.eventType})</span>
                   )}
@@ -258,7 +285,10 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
               )}
               {automation.triggerConfig?.conditions &&
                 automation.triggerConfig.conditions.length > 0 && (
-                  <ConditionSummary conditions={automation.triggerConfig.conditions} />
+                  <ConditionSummary
+                    conditions={automation.triggerConfig.conditions}
+                    eventType={automation.eventType}
+                  />
                 )}
               {automation.triggerType === "slack_event" && (
                 <div>
@@ -343,6 +373,7 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
               invocations={invocations}
               total={totalInvocations}
               loading={loadingInvocations}
+              showRunRepository={automation.repositories.length > 1}
               hasMore={
                 invocations.length < totalInvocations &&
                 historyLimit < MAX_AUTOMATION_INVOCATION_LIST_LIMIT

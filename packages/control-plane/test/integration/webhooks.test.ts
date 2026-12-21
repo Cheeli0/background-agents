@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import type {
@@ -40,7 +41,7 @@ function makeAutomation(overrides: Partial<AutomationRow> = {}): AutomationRow {
     schedule_once_at: null,
     schedule_tz: "UTC",
     harness: "opencode",
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoning_effort: null,
     enabled: 1,
     next_run_at: null,
@@ -165,12 +166,56 @@ describe("POST /webhooks/sentry/:id", () => {
     });
 
     expect(response.status).toBe(200);
-    const result = await response.json<{ ok: boolean; skipped?: boolean }>();
+    const result = await response.json<{ ok: boolean; skipped?: boolean; accepted?: boolean }>();
     expect(result.ok).toBe(true);
     expect(result.skipped).not.toBe(true);
+    expect(result.accepted).toBe(true);
 
-    const runs = await fetchRuns(automation.id);
-    expect(runs).toHaveLength(1);
+    // The run starts after the response, so Sentry's ~1s webhook timeout cannot cancel it.
+    await vi.waitFor(async () => {
+      expect(await fetchRuns(automation.id)).toHaveLength(1);
+    });
+  });
+
+  it("runs a regression automation for the documented issue alert shape", async () => {
+    const automation = await createSentryAutomation({ event_type: "issue.regression" });
+    // Sentry's documented issue alert payload: the event only, no data.issue.
+    const body = JSON.stringify({
+      action: "triggered",
+      data: {
+        event: {
+          event_id: "evt-regressed-1",
+          issue_id: "24680",
+          url: "https://sentry.io/api/0/projects/test-org/test-project/events/evt-regressed-1/",
+          title: "TypeError",
+          level: "error",
+        },
+        triggered_rule: "A resolved issue regresses",
+      },
+    });
+    const signature = await signSentryPayload(body, SENTRY_TEST_SECRET);
+
+    const response = await SELF.fetch(`https://test.local/webhooks/sentry/${automation.id}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Sentry-Hook-Resource": "event_alert",
+        "sentry-hook-signature": signature,
+      },
+      body,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, accepted: true });
+    await vi.waitFor(async () => {
+      expect(await fetchRuns(automation.id)).toHaveLength(1);
+    });
+    const invocation = await env.DB.prepare(
+      "SELECT trigger_key FROM automation_invocations WHERE automation_id = ?"
+    )
+      .bind(automation.id)
+      .first<{ trigger_key: string }>();
+    expect(invocation).toEqual({ trigger_key: "sentry_regression:24680:evt-regressed-1" });
   });
 
   it("accepts valid signature (does not return 401)", async () => {

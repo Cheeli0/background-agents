@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import type { SessionStatus } from "@open-inspect/shared/types/sessions";
@@ -17,7 +18,6 @@ import {
   seedMessage,
   seedActiveUser,
   serviceFetch,
-  TEST_SESSION_PROVIDER_AUTH,
 } from "./helpers";
 
 describe("Child session operations (list, get, cancel)", () => {
@@ -43,12 +43,11 @@ describe("Child session operations (list, get, cancel)", () => {
       title: "Parent Session",
       repoOwner: "acme",
       repoName: "web-app",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       reasoningEffort: null,
       baseBranch: null,
       status: "active",
       spawnDepth: 0,
-      providerAuth: TEST_SESSION_PROVIDER_AUTH,
       createdAt: now,
       updatedAt: now,
     });
@@ -59,14 +58,13 @@ describe("Child session operations (list, get, cancel)", () => {
       title: "Child Session",
       repoOwner: "acme",
       repoName: "web-app",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       reasoningEffort: null,
       baseBranch: null,
       status: opts?.childStatus ?? "created",
       parentSessionId: pName,
       spawnSource: "agent",
       spawnDepth: 1,
-      providerAuth: TEST_SESSION_PROVIDER_AUTH,
       createdAt: now + 1,
       updatedAt: now + 1,
     });
@@ -127,7 +125,7 @@ describe("Child session operations (list, get, cancel)", () => {
       title: "Nested Session",
       repoOwner: "acme",
       repoName: "web-app",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       reasoningEffort: null,
       baseBranch: null,
       status: "active",
@@ -292,7 +290,7 @@ describe("Child session operations (list, get, cancel)", () => {
         title: "Fake Parent",
         repoOwner: "acme",
         repoName: "web-app",
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.default,
         reasoningEffort: null,
         baseBranch: null,
         status: "active",
@@ -506,7 +504,7 @@ describe("Child session operations (list, get, cancel)", () => {
         title: "Fake Parent",
         repoOwner: "acme",
         repoName: "web-app",
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.default,
         reasoningEffort: null,
         baseBranch: null,
         status: "active",
@@ -989,7 +987,7 @@ describe("Child session operations (list, get, cancel)", () => {
         title: "Fake Parent",
         repoOwner: "acme",
         repoName: "web-app",
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.default,
         reasoningEffort: null,
         baseBranch: null,
         status: "active",
@@ -1034,7 +1032,7 @@ describe("Child session operations (list, get, cancel)", () => {
         title: "Parent",
         repoOwner: "acme",
         repoName: "web-app",
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.default,
         reasoningEffort: null,
         baseBranch: null,
         status: "active",

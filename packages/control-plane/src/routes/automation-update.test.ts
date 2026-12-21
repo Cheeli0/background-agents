@@ -7,6 +7,7 @@
  * supply the principal.
  */
 
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamMembershipStore } from "../db/team-memberships";
 import { TeamRepositoryGrantStore } from "../db/team-repository-grants";
@@ -33,6 +34,21 @@ import {
   applyMockDefaults,
   automationRequest,
 } from "./automations.test-support";
+
+// Every provider counts as connected unless a test says otherwise.
+const connectionStatusMocks = vi.hoisted(() => ({
+  getProviderConnections: vi.fn(async () =>
+    (await import("@open-inspect/shared/model-providers")).MODEL_PROVIDERS.map((provider) => ({
+      id: provider.id,
+      apiKey: true,
+      subscription: false,
+    }))
+  ),
+}));
+vi.mock("../model-providers/connection-status", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getProviderConnections: connectionStatusMocks.getProviderConnections,
+}));
 
 vi.mock("../auth/authenticate", async (importOriginal) => ({
   ...(await importOriginal<typeof AuthenticateModule>()),
@@ -603,6 +619,89 @@ describe("automation read, update, and delete routes", () => {
       expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
     });
 
+    it("updates the concurrent run limit of a scheduled automation", async () => {
+      mockStore.getById.mockResolvedValue(sampleRow);
+
+      const res = await callRoute("PUT", "/automations/auto-1", {
+        body: { maxConcurrentRuns: 4 },
+      });
+
+      expect(res.status).toBe(200);
+      expect(mockStore.bindAutomationUpdate).toHaveBeenCalledWith(
+        "auto-1",
+        expect.objectContaining({ max_concurrent_runs: 4 })
+      );
+    });
+
+    it("rejects a concurrent run limit above one on a one-shot", async () => {
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        schedule_cron: null,
+        schedule_once_at: Date.now() + 3_600_000,
+      });
+
+      const res = await callRoute("PUT", "/automations/auto-1", {
+        body: { maxConcurrentRuns: 2 },
+      });
+
+      expect(res.status).toBe(400);
+      expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
+    });
+
+    it("rejects a concurrent run limit above one on a non-schedule automation", async () => {
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        trigger_type: "webhook",
+        schedule_cron: null,
+        trigger_config: JSON.stringify({ conditions: [] }),
+      });
+
+      const res = await callRoute("PUT", "/automations/auto-1", {
+        body: { maxConcurrentRuns: 2 },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "maxConcurrentRuns above 1 is only valid for recurring schedule triggers",
+      });
+      expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
+    });
+
+    it("turns on cancelInProgress for a GitHub event automation", async () => {
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        trigger_type: "github_event",
+        schedule_cron: null,
+        schedule_tz: null,
+        event_type: "pull_request.synchronize",
+        trigger_config: JSON.stringify({ conditions: [] }),
+      });
+
+      const res = await callRoute("PUT", "/automations/auto-1", {
+        body: { cancelInProgress: true },
+      });
+
+      expect(res.status).toBe(200);
+      expect(mockStore.bindAutomationUpdate).toHaveBeenCalledWith(
+        "auto-1",
+        expect.objectContaining({ cancel_in_progress: 1 })
+      );
+    });
+
+    it("rejects cancelInProgress on a scheduled automation", async () => {
+      mockStore.getById.mockResolvedValue(sampleRow);
+
+      const res = await callRoute("PUT", "/automations/auto-1", {
+        body: { cancelInProgress: true },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "cancelInProgress is only valid for GitHub event triggers",
+      });
+      expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
+    });
+
     it("rejects a replacement pin the automation's harness cannot use", async () => {
       mockProviderAccountStore.getById.mockResolvedValue({
         id: "0123456789abcdef0123456789abcdef",
@@ -799,6 +898,81 @@ describe("automation read, update, and delete routes", () => {
       expect(response.status).toBe(500);
       expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
       expect(mockBatch).not.toHaveBeenCalled();
+    });
+
+    describe("commit status context", () => {
+      const reviewer = {
+        ...sampleRow,
+        trigger_type: "github_event",
+        schedule_cron: null,
+        schedule_tz: null,
+        event_type: "pull_request.synchronize",
+        trigger_config: JSON.stringify({ conditions: [] }),
+      };
+
+      it("sets and trims it on a PR Updated automation", async () => {
+        mockStore.getById.mockResolvedValue(reviewer);
+
+        const res = await callRoute("PUT", "/automations/auto-1", {
+          body: { commitStatusContext: "  open-inspect  " },
+        });
+
+        expect(res.status).toBe(200);
+        expect(mockStore.bindAutomationUpdate).toHaveBeenCalledWith(
+          "auto-1",
+          expect.objectContaining({ commit_status_context: "open-inspect" })
+        );
+      });
+
+      it("clears it with null", async () => {
+        mockStore.getById.mockResolvedValue({ ...reviewer, commit_status_context: "open-inspect" });
+
+        const res = await callRoute("PUT", "/automations/auto-1", {
+          body: { commitStatusContext: null },
+        });
+
+        expect(res.status).toBe(200);
+        expect(mockStore.bindAutomationUpdate).toHaveBeenCalledWith(
+          "auto-1",
+          expect.objectContaining({ commit_status_context: null })
+        );
+      });
+
+      it("refuses moving a reporting automation to an event without a head commit", async () => {
+        mockStore.getById.mockResolvedValue({ ...reviewer, commit_status_context: "open-inspect" });
+
+        const res = await callRoute("PUT", "/automations/auto-1", {
+          body: { eventType: "pull_request.closed" },
+        });
+
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({
+          error:
+            "commitStatusContext is only valid for GitHub PR Opened, PR Updated and PR Ready for Review triggers",
+        });
+        expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
+      });
+
+      it("allows that move when the same edit clears the context", async () => {
+        mockStore.getById.mockResolvedValue({ ...reviewer, commit_status_context: "open-inspect" });
+
+        const res = await callRoute("PUT", "/automations/auto-1", {
+          body: { eventType: "pull_request.closed", commitStatusContext: null },
+        });
+
+        expect(res.status).toBe(200);
+      });
+
+      it("refuses it on a schedule automation", async () => {
+        mockStore.getById.mockResolvedValue(sampleRow);
+
+        const res = await callRoute("PUT", "/automations/auto-1", {
+          body: { commitStatusContext: "open-inspect" },
+        });
+
+        expect(res.status).toBe(400);
+        expect(mockStore.bindAutomationUpdate).not.toHaveBeenCalled();
+      });
     });
 
     it("rejects an event type change that would leave incompatible conditions", async () => {
@@ -1013,13 +1187,13 @@ describe("automation read, update, and delete routes", () => {
       mockStore.getById.mockResolvedValue({ ...sampleRow, reasoning_effort: "xhigh" });
 
       const res = await callRoute("PUT", "/automations/auto-1", {
-        body: { model: "anthropic/claude-haiku-4-5" },
+        body: { model: TEST_MODELS.default },
       });
 
       expect(res.status).toBe(200);
       expect(mockStore.bindAutomationUpdate).toHaveBeenCalledWith(
         "auto-1",
-        expect.objectContaining({ model: "anthropic/claude-haiku-4-5", reasoning_effort: null })
+        expect.objectContaining({ model: TEST_MODELS.default, reasoning_effort: null })
       );
     });
 
@@ -1123,9 +1297,44 @@ describe("automation read, update, and delete routes", () => {
 
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({
-        error: "Repository-scoped triggers require exactly one repository",
+        error: "GitHub event triggers require at least one repository",
       });
       expect(mockBatch).not.toHaveBeenCalled();
+    });
+
+    it("updates a github_event automation to target multiple repositories", async () => {
+      vi.mocked(resolveRepoOrError).mockImplementation(async (_env, owner, name) => ({
+        repoId: name === "api" ? 67890 : 12345,
+        repoOwner: owner,
+        repoName: name,
+        defaultBranch: name === "api" ? "develop" : "main",
+      }));
+
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        trigger_type: "github_event",
+        event_type: "pull_request.opened",
+        schedule_cron: null,
+      });
+
+      const res = await callRoute("PUT", "/automations/auto-1", {
+        body: {
+          repositories: [
+            { repoOwner: "acme", repoName: "web-app" },
+            { repoOwner: "acme", repoName: "api" },
+          ],
+        },
+      });
+
+      expect(res.status).toBe(200);
+      expect(mockStore.bindReplaceRepositories).toHaveBeenCalledWith(
+        "auto-1",
+        [
+          { repo_owner: "acme", repo_name: "web-app", repo_id: 12345, base_branch: "main" },
+          { repo_owner: "acme", repo_name: "api", repo_id: 67890, base_branch: "develop" },
+        ],
+        expect.any(Number)
+      );
     });
 
     it("replaces repository context when repo fields are supplied", async () => {
@@ -1212,7 +1421,7 @@ describe("automation read, update, and delete routes", () => {
       mockStore.getById.mockResolvedValue(sampleRow);
 
       const res = await callRoute("PUT", "/automations/auto-1", {
-        body: { model: "anthropic/claude-haiku-4-5", reasoningEffort: "xhigh" },
+        body: { model: TEST_MODELS.reasoning, reasoningEffort: "xhigh" },
       });
 
       expect(res.status).toBe(400);

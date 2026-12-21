@@ -9,18 +9,18 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p e2e",
-    "lint": "eslint src/ e2e/"
+    "lint": "oxlint -c ../../oxlint.config.ts src/ e2e/"
   },
   "dependencies": {
     "@open-inspect/control-plane": "file:../control-plane",
     "@open-inspect/shared": "file:../shared",
-    "dotenv": "^16.6.1",
+    "dotenv": "^18.0.10",
     "esbuild": "^0.28.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.0",
+    "@playwright/test": "1.65.2",
     "@types/node": "^24.0.0",
-    "typescript": "^5.7.2",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   }
 }

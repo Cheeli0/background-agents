@@ -1,5 +1,13 @@
 import type { SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
 import type { PromptQueueItem } from "@open-inspect/shared/types/server-messages";
+
+/** An unfinished message as the prompt queue shows it. */
+export interface QueuedPrompt {
+  message: MessageRow;
+  /** What its author wrote; a requeued batch shows every member's. */
+  content: string;
+  status: PromptQueueItem["status"];
+}
 import {
   messageStatusSchema,
   type MessageSource,
@@ -11,14 +19,42 @@ import type { CreateEventData, EventRepository } from "./event-repository";
 import type { SessionAttachmentRepository } from "./session-attachment-repository";
 import type { SqlResult, SqlStorage, TransactionSync } from "./sql-storage";
 import {
+  messageBatchMemberRowSchema,
   messageRowSchema,
   sessionRowSchema,
   SessionStorageIntegrityError,
+  type MessageBatchMemberRow,
   type MessageRow,
 } from "./types";
 import type { MessageListCursor } from "./message-cursor";
+import type { SessionDailyTurnOutcome, SessionFailedTurn } from "../db/session-index";
+import { MS_PER_DAY } from "../db/utc-day";
 
 type ExecutionCompleteEvent = Extract<SandboxEvent, { type: "execution_complete" }>;
+type UserMessageEvent = Extract<SandboxEvent, { type: "user_message" }>;
+
+/** A timeline `user_message` for one original message of the turn being claimed. */
+export interface ClaimedUserMessage {
+  /** The original message's id: the event's own id derives from it. */
+  memberId: string;
+  event: UserMessageEvent;
+}
+
+/** Thrown inside the claim transaction to roll it back when an absorbed message moved on. */
+class BatchMemberUnavailableError extends Error {}
+
+/** What a retried request id resolves to: the message that delivered it, and who sent it. */
+export interface PromptRequestMatch {
+  messageId: string;
+  authorId: string;
+  requestFingerprint: string | null;
+}
+
+const promptRequestMatchRowSchema = z.object({
+  message_id: z.string(),
+  author_id: z.string(),
+  request_fingerprint: z.string().nullable(),
+});
 
 export const STOP_CONFIRMATION_TIMEOUT_MS = 15_000;
 
@@ -47,6 +83,34 @@ const messageProcessingAuthorAccountRowSchema = messageRowSchema.pick({
   author_canonical_user_id: true,
 });
 const sessionBudgetExhaustedRowSchema = sessionRowSchema.pick({ budget_exhausted: true });
+const dailyTurnOutcomeRowSchema = z.object({
+  day_index: z.number().int(),
+  turns: z.number().int(),
+  failed_turns: z.number().int(),
+  failed_cost_usd: z.number(),
+});
+const failedTurnRowSchema = z.object({
+  id: z.string(),
+  completed_at: z.number(),
+  error_message: z.string().nullable(),
+  reported_cost_usd: z.number(),
+});
+
+/** Long enough for a provider's error line, short enough to group and display. */
+const MAX_TURN_FAILURE_REASON_LENGTH = 200;
+const UNKNOWN_TURN_FAILURE_REASON = "Unknown error";
+
+/** A failed turn's error, reduced to the first line that says something, for grouping. */
+export function getTurnFailureReason(error: string | null): string {
+  const line = error
+    ?.split("\n")
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  if (!line) return UNKNOWN_TURN_FAILURE_REASON;
+  return line.length > MAX_TURN_FAILURE_REASON_LENGTH
+    ? `${line.slice(0, MAX_TURN_FAILURE_REASON_LENGTH - 1)}…`
+    : line;
+}
 
 export interface RecordedMessageCompletion {
   messageId: string;
@@ -123,6 +187,7 @@ export interface ListMessagesOptions {
   cursor?: MessageListCursor | null;
   limit: number;
   status?: string | null;
+  source?: string | null;
 }
 
 /** Persistence for messages scoped to one session. */
@@ -143,9 +208,54 @@ export class MessageRepository {
     return (result.one() as { duration_ms: number }).duration_ms;
   }
 
+  /** Finished turns per UTC day they finished on, with the failed ones and what those cost. */
+  listDailyTurnOutcomes(): SessionDailyTurnOutcome[] {
+    const rows = this.sql
+      .exec(
+        `SELECT completed_at / ${MS_PER_DAY} AS day_index,
+                COUNT(*) AS turns,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_turns,
+                SUM(CASE WHEN status = 'failed' THEN reported_cost_usd ELSE 0 END) AS failed_cost_usd
+         FROM messages
+         WHERE status IN ('completed', 'failed') AND completed_at IS NOT NULL
+         GROUP BY day_index
+         ORDER BY day_index`
+      )
+      .toArray();
+    return parseStorageRows(rows, dailyTurnOutcomeRowSchema).map((row) => ({
+      dayIndex: row.day_index,
+      turns: row.turns,
+      failedTurns: row.failed_turns,
+      failedCostUsd: row.failed_cost_usd,
+    }));
+  }
+
+  listFailedTurns(): SessionFailedTurn[] {
+    const rows = this.sql
+      .exec(
+        `SELECT id, completed_at, error_message, reported_cost_usd
+         FROM messages
+         WHERE status = 'failed' AND completed_at IS NOT NULL
+         ORDER BY completed_at, id`
+      )
+      .toArray();
+    return parseStorageRows(rows, failedTurnRowSchema).map((row) => ({
+      messageId: row.id,
+      failedAt: row.completed_at,
+      reason: getTurnFailureReason(row.error_message),
+      costUsd: row.reported_cost_usd,
+    }));
+  }
+
+  /** Prompts the session received, counting each prompt absorbed into a batch on its own. */
   getMessageCount(): number {
-    const result = this.sql.exec(`SELECT COUNT(*) as count FROM messages`);
-    return (result.one() as { count: number }).count;
+    const messages = this.sql.exec(`SELECT COUNT(*) AS count FROM messages`);
+    const absorbed = this.sql.exec(
+      `SELECT COUNT(*) AS count FROM message_batch_members WHERE member_id <> lead_id`
+    );
+    return (
+      readRequiredNumberColumn(messages, "count") + readRequiredNumberColumn(absorbed, "count")
+    );
   }
 
   getPendingOrProcessingCount(): number {
@@ -236,20 +346,56 @@ export class MessageRepository {
     return parseMessageRows(result.toArray())[0] ?? null;
   }
 
-  getMessageByClientRequestId(clientRequestId: string): MessageRow | null {
-    const result = this.sql.exec(
-      `SELECT * FROM messages WHERE client_request_id = ? LIMIT 1`,
+  /**
+   * The prompt a client request id was queued as. A request absorbed into a batch resolves to the
+   * batch's lead, with its own author and fingerprint, so a retry is not queued a second time.
+   */
+  findPromptRequest(clientRequestId: string): PromptRequestMatch | null {
+    const own = this.sql.exec(
+      `SELECT id AS message_id, author_id, request_fingerprint
+       FROM messages WHERE client_request_id = ?`,
       clientRequestId
     );
-    return parseMessageRows(result.toArray())[0] ?? null;
+    const absorbed = () =>
+      this.sql.exec(
+        `SELECT lead_id AS message_id, author_id, request_fingerprint
+         FROM message_batch_members WHERE client_request_id = ?`,
+        clientRequestId
+      );
+    const row =
+      parseStorageRows(own.toArray(), promptRequestMatchRowSchema)[0] ??
+      parseStorageRows(absorbed().toArray(), promptRequestMatchRowSchema)[0];
+    return row
+      ? {
+          messageId: row.message_id,
+          authorId: row.author_id,
+          requestFingerprint: row.request_fingerprint,
+        }
+      : null;
   }
 
+  /** The message delivering this feedback: its own, or the batch lead that absorbed it. */
   getAutofixMessageId(feedbackKey: string): string | null {
-    const result = this.sql.exec(
+    const own = this.sql.exec(
       `SELECT id FROM messages WHERE autofix_feedback_key = ? LIMIT 1`,
       feedbackKey
     );
-    return (result.toArray() as Array<{ id: string }>)[0]?.id ?? null;
+    const ownId = (own.toArray() as Array<{ id: string }>)[0]?.id;
+    if (ownId) return ownId;
+    const absorbed = this.sql.exec(
+      `SELECT lead_id FROM message_batch_members WHERE autofix_feedback_key = ? LIMIT 1`,
+      feedbackKey
+    );
+    return (absorbed.toArray() as Array<{ lead_id: string }>)[0]?.lead_id ?? null;
+  }
+
+  /** The original messages a batched turn delivers, the lead first; empty for a single prompt. */
+  getBatchMembers(leadId: string): MessageBatchMemberRow[] {
+    const result = this.sql.exec(
+      `SELECT * FROM message_batch_members WHERE lead_id = ? ORDER BY position ASC`,
+      leadId
+    );
+    return parseStorageRows(result.toArray(), messageBatchMemberRowSchema);
   }
 
   getMessageContent(messageId: string): string | null {
@@ -283,13 +429,22 @@ export class MessageRepository {
       }
 
       if (data.attemptLimit !== null) {
-        const countResult = this.sql.exec(
+        const queued = this.sql.exec(
           `SELECT COUNT(*) AS count FROM messages
            WHERE autofix_pr_key = ? AND created_at >= ?`,
           data.pullRequestKey,
           data.windowStart
         );
-        if (readRequiredNumberColumn(countResult, "count") >= data.attemptLimit) {
+        // Feedback absorbed into a batch still counts as its own attempt.
+        const absorbed = this.sql.exec(
+          `SELECT COUNT(*) AS count FROM message_batch_members
+           WHERE autofix_pr_key = ? AND created_at >= ?`,
+          data.pullRequestKey,
+          data.windowStart
+        );
+        const attempts =
+          readRequiredNumberColumn(queued, "count") + readRequiredNumberColumn(absorbed, "count");
+        if (attempts >= data.attemptLimit) {
           return { kind: "rejected", reason: "attempt_limit" };
         }
       }
@@ -327,12 +482,23 @@ export class MessageRepository {
     return parseMessageRows(result.toArray());
   }
 
-  listPromptQueue(): PromptQueueItem[] {
+  listPendingMessages(): MessageRow[] {
+    const result = this.sql.exec(
+      `SELECT * FROM messages WHERE status = 'pending' ORDER BY created_at ASC, rowid ASC`
+    );
+    return parseMessageRows(result.toArray());
+  }
+
+  /** Pending and processing messages in queue order, for the prompt queue. */
+  listQueuedPrompts(): QueuedPrompt[] {
     return this.listUnfinishedMessages().flatMap((message) => {
       const status = parseMessageStatus(message.status);
-      return status === "pending" || status === "processing"
-        ? [{ messageId: message.id, content: message.content, status }]
-        : [];
+      if (status !== "pending" && status !== "processing") return [];
+      // A requeued batch shows every prompt it delivers.
+      const members = this.getBatchMembers(message.id);
+      const content =
+        members.length > 0 ? members.map((member) => member.content).join("\n\n") : message.content;
+      return [{ message, content, status }];
     });
   }
 
@@ -348,13 +514,15 @@ export class MessageRepository {
       const message = parsedMessage.data;
       if (
         message.status !== "pending" ||
-        message.source !== "web" ||
+        (message.source !== "web" && message.source !== "api") ||
         message.callback_context !== null
       ) {
         return false;
       }
 
       this.attachments.releaseForMessage(messageId);
+      // A requeued batch is removed whole: its absorbed prompts have no rows of their own.
+      this.sql.exec(`DELETE FROM message_batch_members WHERE lead_id = ?`, messageId);
       const deleted = this.sql.exec(
         `DELETE FROM messages WHERE id = ? AND status = 'pending'`,
         messageId
@@ -417,31 +585,91 @@ export class MessageRepository {
     });
   }
 
+  /**
+   * Claim `messageId` as the one processing message and write its timeline user messages. With
+   * `batchMembers` (every original message, the lead first), the absorbed messages join it in the
+   * same transaction: their rows are deleted, their attachments move to the lead, and the members
+   * are recorded. The lead's own row is left as its author wrote it. Returns false, changing
+   * nothing, when the lead or any absorbed message is no longer pending.
+   */
   startMessageProcessing(
     messageId: string,
     startedAt: number,
-    userMessageEvent: Extract<SandboxEvent, { type: "user_message" }>
+    userMessages: readonly ClaimedUserMessage[],
+    batchMembers?: readonly MessageBatchMemberRow[]
   ): boolean {
-    return this.transactionSync(() => {
-      const claimed = this.sql.exec(
-        `UPDATE messages SET status = 'processing', started_at = ?, mcp_revision = mcp_revision + 1, mcp_context = NULL, mcp_closed = 0
-         WHERE id = ? AND status = 'pending'
-           AND NOT EXISTS (SELECT 1 FROM messages WHERE status = 'processing')
-         RETURNING id`,
-        startedAt,
-        messageId
-      );
-      if (claimed.toArray().length !== 1) return false;
+    try {
+      return this.transactionSync(() => {
+        const claimed = this.sql.exec(
+          `UPDATE messages SET status = 'processing', started_at = ?, mcp_revision = mcp_revision + 1, mcp_context = NULL, mcp_closed = 0
+           WHERE id = ? AND status = 'pending'
+             AND NOT EXISTS (SELECT 1 FROM messages WHERE status = 'processing')
+           RETURNING id`,
+          startedAt,
+          messageId
+        );
+        if (claimed.toArray().length !== 1) return false;
 
-      this.eventRepository.createEvent({
-        id: `user_message:${messageId}`,
-        type: "user_message",
-        data: JSON.stringify(userMessageEvent),
-        messageId,
-        createdAt: startedAt,
+        if (batchMembers) this.absorbIntoLead(messageId, batchMembers);
+
+        for (const { memberId, event } of userMessages) {
+          this.eventRepository.createEvent({
+            id: `user_message:${memberId}`,
+            type: "user_message",
+            data: JSON.stringify(event),
+            messageId,
+            createdAt: startedAt,
+          });
+        }
+        return true;
       });
-      return true;
-    });
+    } catch (error) {
+      if (error instanceof BatchMemberUnavailableError) return false;
+      throw error;
+    }
+  }
+
+  private absorbIntoLead(leadId: string, members: readonly MessageBatchMemberRow[]): void {
+    const absorbedIds = members
+      .map((member) => member.member_id)
+      .filter((memberId) => memberId !== leadId);
+    if (absorbedIds.length > 0) {
+      const placeholders = absorbedIds.map(() => "?").join(", ");
+      this.sql.exec(
+        `UPDATE attachments SET message_id = ? WHERE message_id IN (${placeholders})`,
+        leadId,
+        ...absorbedIds
+      );
+      const deleted = this.sql.exec(
+        `DELETE FROM messages WHERE id IN (${placeholders}) AND status = 'pending' RETURNING id`,
+        ...absorbedIds
+      );
+      if (deleted.toArray().length !== absorbedIds.length) {
+        throw new BatchMemberUnavailableError();
+      }
+    }
+    for (const member of members) {
+      const absorbed = member.member_id !== leadId;
+      this.sql.exec(
+        `INSERT INTO message_batch_members (
+           member_id, lead_id, position, author_id, source, content, attachments, origin_context,
+           client_request_id, request_fingerprint, autofix_feedback_key, autofix_pr_key, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        member.member_id,
+        leadId,
+        member.position,
+        member.author_id,
+        member.source,
+        member.content,
+        member.attachments,
+        member.origin_context,
+        absorbed ? member.client_request_id : null,
+        absorbed ? member.request_fingerprint : null,
+        absorbed ? member.autofix_feedback_key : null,
+        absorbed ? member.autofix_pr_key : null,
+        member.created_at
+      );
+    }
   }
 
   updateMessageToPending(messageId: string): void {
@@ -453,7 +681,11 @@ export class MessageRepository {
         messageId
       );
       if (updated.toArray().length === 1) {
-        this.sql.exec(`DELETE FROM events WHERE id = ?`, `user_message:${messageId}`);
+        // A batch wrote one user message per original message, all under the lead's id.
+        this.sql.exec(
+          `DELETE FROM events WHERE type = 'user_message' AND message_id = ?`,
+          messageId
+        );
       }
     });
   }
@@ -506,6 +738,11 @@ export class MessageRepository {
     if (options.status) {
       query += ` AND status = ?`;
       params.push(options.status);
+    }
+
+    if (options.source) {
+      query += ` AND source = ?`;
+      params.push(options.source);
     }
 
     if (options.cursor) {

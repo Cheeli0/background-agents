@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, expect, it, vi } from "vitest";
 import type {
   AutomationRow,
@@ -22,7 +23,7 @@ const automation: AutomationRow = {
   schedule_once_at: null,
   schedule_tz: "UTC",
   harness: "codex",
-  model: "openai/gpt-6.2-sol",
+  model: TEST_MODELS.default,
   reasoning_effort: null,
   enabled: 1,
   next_run_at: 100,
@@ -150,7 +151,7 @@ function invocationHarness() {
         .fn<AutomationInvocationServiceDeps["store"]["resolveCanonicalOwner"]>()
         .mockImplementation(async (row) => row),
       getInvocationIdByTriggerKey: vi.fn().mockResolvedValue(null),
-      getActiveRunForAutomation: vi.fn().mockResolvedValue(null),
+      isAtConcurrencyLimit: vi.fn().mockResolvedValue(false),
       getActiveRunForKey: vi.fn().mockResolvedValue(null),
       getRepositoriesForAutomation: vi.fn().mockResolvedValue([]),
       getEnvironmentsForAutomation: vi.fn().mockResolvedValue([]),
@@ -183,6 +184,9 @@ function invocationHarness() {
         }),
     },
     failures: { applyInvocationOutcome: vi.fn().mockResolvedValue(undefined) },
+    cancelSession: vi
+      .fn<AutomationInvocationServiceDeps["cancelSession"]>()
+      .mockResolvedValue(true),
     clock: { now: () => 1_000 },
     crypto: { generateId: () => `id-${++id}` },
     log,
@@ -345,6 +349,125 @@ describe("AutomationInvocationService", () => {
       expect.objectContaining({ actor_kind: "bot", skip_reason: "concurrent_run_active" }),
       undefined
     );
+    expect(deps.store.insertInvocationGuarded).not.toHaveBeenCalled();
+  });
+
+  describe("cancel in progress", () => {
+    const replacing = { ...automation, cancel_in_progress: 1 };
+    const prEvent = {
+      automation: replacing,
+      source: "event" as const,
+      actorKind: "person" as const,
+      triggerKey: "github:delivery-2",
+      concurrencyKey: "pr:42",
+    };
+
+    const oldRun = { id: "old-run", invocation_id: "old-invocation", session_id: "old-session" };
+
+    it("supersedes the key's active runs in the insert batch, then cancels their sessions", async () => {
+      const { deps, service } = invocationHarness();
+      deps.store.getActiveRunForKey.mockResolvedValue(run({ session_id: "old-session" }));
+      deps.store.insertInvocationGuarded.mockResolvedValue({
+        inserted: true,
+        superseded: [oldRun],
+      });
+
+      await expect(service.start(prEvent)).resolves.toMatchObject({ outcome: "started" });
+
+      expect(deps.store.insertInvocationGuarded).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ supersede: { concurrencyKey: "pr:42", now: 1_000 } })
+      );
+      expect(deps.cancelSession).toHaveBeenCalledExactlyOnceWith("old-session", replacing.id);
+      expect(deps.store.insertSkippedInvocation).not.toHaveBeenCalled();
+      expect(deps.store.insertInvocationGuarded.mock.invocationCallOrder[0]).toBeLessThan(
+        deps.cancelSession.mock.invocationCallOrder[0]!
+      );
+    });
+
+    it("starts the new firing when the superseded session cannot be cancelled", async () => {
+      const { deps, service } = invocationHarness();
+      deps.store.getActiveRunForKey.mockResolvedValue(run({ session_id: "old-session" }));
+      deps.store.insertInvocationGuarded.mockResolvedValue({
+        inserted: true,
+        superseded: [oldRun],
+      });
+      deps.cancelSession.mockResolvedValue(false);
+
+      await expect(service.start(prEvent)).resolves.toMatchObject({ outcome: "started" });
+      expect(deps.store.insertInvocationGuarded).toHaveBeenCalledOnce();
+    });
+
+    it("cancels nothing when the batch refused the firing", async () => {
+      const { deps, service } = invocationHarness();
+      deps.store.getActiveRunForKey.mockResolvedValue(run({ session_id: "old-session" }));
+      deps.store.insertInvocationGuarded.mockResolvedValue({ inserted: false, superseded: [] });
+
+      await service.start(prEvent);
+
+      expect(deps.cancelSession).not.toHaveBeenCalled();
+    });
+
+    it("leaves the active run alone when the new firing is not authorized", async () => {
+      const { deps, service } = invocationHarness();
+      deps.store.getActiveRunForKey.mockResolvedValue(run({ session_id: "old-session" }));
+      deps.isAuthorized.mockResolvedValue(false);
+
+      await expect(service.start(prEvent)).resolves.toMatchObject({ outcome: "unauthorized" });
+      expect(deps.store.insertInvocationGuarded).not.toHaveBeenCalled();
+      expect(deps.cancelSession).not.toHaveBeenCalled();
+    });
+
+    it("asks for the supersede even when the pre-check saw no active run", async () => {
+      // A run for the key became active between the pre-check and the batch: the
+      // batch still replaces it rather than recording an overlap skip.
+      const { deps, service } = invocationHarness();
+      deps.store.insertInvocationGuarded.mockResolvedValue({
+        inserted: true,
+        superseded: [oldRun],
+      });
+
+      await expect(service.start(prEvent)).resolves.toMatchObject({ outcome: "started" });
+      expect(deps.store.insertInvocationGuarded).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ supersede: { concurrencyKey: "pr:42", now: 1_000 } })
+      );
+      expect(deps.cancelSession).toHaveBeenCalledExactlyOnceWith("old-session", replacing.id);
+      expect(deps.store.insertSkippedInvocation).not.toHaveBeenCalled();
+    });
+
+    it("does not supersede for a firing whose provider routing was refused", async () => {
+      const { deps, service } = invocationHarness();
+      deps.store.getActiveRunForKey.mockResolvedValue(run({ session_id: "old-session" }));
+      deps.admission.resolveProviderAuth.mockResolvedValue({ error: new Error("no account") });
+      deps.store.insertInvocationGuarded.mockResolvedValue({ inserted: false, superseded: [] });
+
+      await service.start(prEvent);
+
+      expect(deps.store.insertInvocationGuarded).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ supersede: undefined })
+      );
+      expect(deps.cancelSession).not.toHaveBeenCalled();
+    });
+
+    it("does not ask an automation without the setting to supersede", async () => {
+      const { deps, service } = invocationHarness();
+
+      await expect(service.start({ ...prEvent, automation })).resolves.toMatchObject({
+        outcome: "started",
+      });
+      expect(deps.store.insertInvocationGuarded).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ supersede: undefined })
+      );
+    });
+
+    it("still skips manual firings at the limit", async () => {
+      const { deps, service } = invocationHarness();
+      deps.store.isAtConcurrencyLimit.mockResolvedValue(true);
+
+      await expect(
+        service.start({ automation: replacing, source: "manual", actorKind: "person" })
+      ).resolves.toEqual({ outcome: "blocked", reason: "concurrent_run_active" });
+      expect(deps.store.insertInvocationGuarded).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -360,6 +483,7 @@ function recoveryHarness() {
       getStaleFailureResetCandidates: vi.fn().mockResolvedValue([]),
     },
     failures: { applyInvocationOutcome: vi.fn().mockResolvedValue(undefined) },
+    commitStatus: { refresh: vi.fn().mockResolvedValue(undefined) },
     executionDeadlineMs: () => 10_000,
     clock: { now: () => 1_000 },
     log,
@@ -452,6 +576,22 @@ describe("AutomationRecoveryService", () => {
     expect(deps.failures.applyInvocationOutcome).toHaveBeenCalledExactlyOnceWith("auto-1", "inv-1");
     // Fork-only: the scheduler runs the finalization sweep on its own slots.
     expect(deps.store.getStaleFailureResetCandidates).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the commit status of every run it failed", async () => {
+    const { deps, service } = recoveryHarness();
+    const orphan = run({ id: "run-1", status: "starting" });
+    const timedOut = run({ id: "run-2" });
+    deps.store.getOrphanedStartingRuns.mockResolvedValue([orphan]);
+    deps.store.getRunsPastExecutionDeadline.mockResolvedValue([timedOut]);
+    await service.recoverRuns();
+    expect(deps.commitStatus.refresh).toHaveBeenCalledExactlyOnceWith([orphan, timedOut]);
+  });
+
+  it("refreshes no commit status when it failed nothing", async () => {
+    const { deps, service } = recoveryHarness();
+    await service.recoverRuns();
+    expect(deps.commitStatus.refresh).not.toHaveBeenCalled();
   });
 
   it("finalization sweep applies missed failures and resets", async () => {

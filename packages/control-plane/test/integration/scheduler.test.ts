@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { env } from "cloudflare:test";
 import { seedActiveUser, sqlDatabase } from "./helpers";
@@ -6,6 +7,7 @@ import { GitHubAutomationStore } from "../../src/db/github-automation-store";
 import type { AutomationRunStatus } from "@open-inspect/shared/types/automations";
 import type { GitHubAutomationEvent } from "@open-inspect/shared/triggers";
 import { cleanD1Tables } from "./cleanup";
+import { connectNoopProvider } from "./connected-providers";
 import { seedTeam } from "./ownership-test-helpers";
 import { makeRunRow, seedRun, fetchRuns } from "./run-helpers";
 import { createScheduler as createAutomationScheduler } from "../../src/scheduler/factory";
@@ -14,7 +16,9 @@ import { AutomationExecutionUnauthorizedError } from "../../src/scheduler/contra
 import { AutomationModelProviderAuthStore } from "../../src/db/automation-model-provider-auth";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
 import { ProviderDefaultStore } from "../../src/db/provider-account-defaults";
+import { ProviderAccountSelectionPolicyError } from "../../src/model-provider-accounts/selection-policy";
 import { createCloudflareEnv } from "../../src/cloudflare/platform";
+import { createProviderApiKey, deleteProviderApiKey } from "../../src/db/provider-api-keys";
 import type { ManualTriggerRequester } from "../../src/scheduler/contracts";
 
 /** A person firing from the browser, with only their live role bounding the run. */
@@ -38,7 +42,7 @@ function makeAutomation(overrides?: Partial<AutomationRow>): AutomationRow {
     schedule_once_at: null,
     schedule_tz: "UTC",
     harness: "opencode",
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoning_effort: null,
     enabled: 1,
     next_run_at: now + 86400000,
@@ -62,22 +66,21 @@ describe("Scheduler (integration)", () => {
     await cleanD1Tables();
     await seedActiveUser("user-1");
     await env.DB.exec(
-      "DELETE FROM model_provider_account_defaults; DELETE FROM model_provider_accounts;"
+      "DELETE FROM model_provider_account_defaults; DELETE FROM model_provider_account_credentials; DELETE FROM model_provider_accounts;"
     );
+    await connectNoopProvider();
   });
 
-  it("resolves a Codex automation without configured OpenAI auth to the API key", async () => {
+  it("writes no OpenAI auth for a Codex automation without configured auth (default API key at use)", async () => {
     const automation = makeAutomation({
       id: "codex-auth-missing",
       harness: "codex",
       model: "openai/gpt-6.2-sol",
     });
     await new AutomationStore(env.DB).create(automation);
-    expect(await resolveAutomationProviderAuth(env.DB, automation.id, "codex")).toContainEqual({
-      provider: "openai",
-      authMode: "api_key",
-      selectionSource: "api_key_fallback",
-    });
+    expect(await resolveAutomationProviderAuth(env.DB, automation.id, "codex")).not.toContainEqual(
+      expect.objectContaining({ provider: "openai" })
+    );
   });
 
   describe("automation provider auth resolution", () => {
@@ -95,7 +98,7 @@ describe("Scheduler (integration)", () => {
           provider,
           displayName: provider,
         });
-        await defaults.set(provider, accountIds[provider], "provider_account", null);
+        await defaults.set(provider, accountIds[provider], null);
       }
     }
 
@@ -124,48 +127,32 @@ describe("Scheduler (integration)", () => {
       });
     });
 
-    it.each(["openai", "xai"] as const)("uses an API-key pin for %s", async (provider) => {
-      await seedProviderAccounts();
-      const automation = makeAutomation({ id: `auto-api-key-${provider}` });
-      await new AutomationStore(env.DB).create(automation);
-      const authStore = new AutomationModelProviderAuthStore(env.DB);
-      await sqlDatabase(env.DB).batch(
-        authStore.bindReplace(automation.id, { [provider]: { mode: "api_key" } }, Date.now())
-      );
+    it.each(["openai", "xai"] as const)(
+      "writes no row for an API-key pin without a key id (%s)",
+      async (provider) => {
+        await seedProviderAccounts();
+        const automation = makeAutomation({ id: `auto-api-key-${provider}` });
+        await new AutomationStore(env.DB).create(automation);
+        const authStore = new AutomationModelProviderAuthStore(env.DB);
+        await sqlDatabase(env.DB).batch(
+          authStore.bindReplace(automation.id, { [provider]: { mode: "api_key" } }, Date.now())
+        );
 
-      const resolved = await resolveAutomationProviderAuth(env.DB, automation.id);
+        // The default API key is resolved when the sandbox starts, so no row is needed.
+        const resolved = await resolveAutomationProviderAuth(env.DB, automation.id);
 
-      expect(resolved).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            provider,
-            authMode: "api_key",
-            selectionSource: "automation_pin",
-          }),
-        ])
-      );
-    });
+        expect(resolved).not.toContainEqual(expect.objectContaining({ provider }));
+      }
+    );
 
     it.each(["openai", "xai"] as const)(
-      "resolves the unattended policy on every unpinned %s run",
+      "resolves the provider default on every unpinned %s run",
       async (provider) => {
         await seedProviderAccounts();
         const automation = makeAutomation({ id: `auto-policy-${provider}` });
         await new AutomationStore(env.DB).create(automation);
         const defaults = new ProviderDefaultStore(env.DB);
-        await defaults.set(provider, accountIds[provider], "api_key", null);
 
-        await expect(resolveAutomationProviderAuth(env.DB, automation.id)).resolves.toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              provider,
-              authMode: "api_key",
-              selectionSource: "unattended_policy",
-            }),
-          ])
-        );
-
-        await defaults.set(provider, accountIds[provider], "provider_account", null);
         await expect(resolveAutomationProviderAuth(env.DB, automation.id)).resolves.toEqual(
           expect.arrayContaining([
             expect.objectContaining({
@@ -176,8 +163,99 @@ describe("Scheduler (integration)", () => {
             }),
           ])
         );
+
+        // An API key as the default connection applies to unattended runs too: no row, so the
+        // default key is resolved when the sandbox starts.
+        const keyId = await createProviderApiKey(
+          sqlDatabase(env.DB),
+          createCloudflareEnv(env),
+          provider,
+          { [`${provider.toUpperCase()}_API_KEY`]: "sk-test-key" },
+          { userId: null }
+        );
+        await defaults.set(provider, keyId, null);
+        await expect(
+          resolveAutomationProviderAuth(env.DB, automation.id)
+        ).resolves.not.toContainEqual(expect.objectContaining({ provider }));
       }
     );
+
+    it("uses a pinned API key id", async () => {
+      await seedProviderAccounts();
+      const cfEnv = createCloudflareEnv(env);
+      const db = sqlDatabase(env.DB);
+      const first = await createProviderApiKey(
+        db,
+        cfEnv,
+        "openai",
+        { OPENAI_API_KEY: "k1" },
+        {
+          userId: null,
+        }
+      );
+      const second = await createProviderApiKey(
+        db,
+        cfEnv,
+        "openai",
+        { OPENAI_API_KEY: "k2" },
+        {
+          userId: null,
+        }
+      );
+      const automation = makeAutomation({ id: "auto-api-key-id" });
+      await new AutomationStore(env.DB).create(automation);
+      await db.batch(
+        new AutomationModelProviderAuthStore(env.DB).bindReplace(
+          automation.id,
+          { openai: { mode: "api_key", accountId: second } },
+          Date.now()
+        )
+      );
+
+      expect(first).not.toBe(second);
+      await expect(resolveAutomationProviderAuth(env.DB, automation.id)).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            provider: "openai",
+            authMode: "api_key",
+            apiKeyAccountId: second,
+            selectionSource: "automation_pin",
+          }),
+        ])
+      );
+    });
+
+    it("fails the launch for a pin on a deleted key instead of using another key", async () => {
+      await seedProviderAccounts();
+      const cfEnv = createCloudflareEnv(env);
+      const db = sqlDatabase(env.DB);
+      await createProviderApiKey(db, cfEnv, "openai", { OPENAI_API_KEY: "k1" }, { userId: null });
+      const pinned = await createProviderApiKey(
+        db,
+        cfEnv,
+        "openai",
+        { OPENAI_API_KEY: "k2" },
+        {
+          userId: null,
+        }
+      );
+      const automation = makeAutomation({ id: "auto-deleted-key" });
+      await new AutomationStore(env.DB).create(automation);
+      await db.batch(
+        new AutomationModelProviderAuthStore(env.DB).bindReplace(
+          automation.id,
+          { openai: { mode: "api_key", accountId: pinned } },
+          Date.now()
+        )
+      );
+      await deleteProviderApiKey(db, cfEnv, "openai", pinned);
+
+      const failure = await resolveAutomationProviderAuth(env.DB, automation.id).catch(
+        (error: unknown) => error
+      );
+      expect(failure).toBeInstanceOf(ProviderAccountSelectionPolicyError);
+      expect((failure as Error).message).toBe("Selected openai API key was not found");
+    });
   });
 
   // ─── Run complete callback ────────────────────────────────────────────────
@@ -525,6 +603,124 @@ describe("Scheduler (integration)", () => {
       expect(advanced!.next_run_at!).toBeGreaterThan(now);
     });
 
+    it("admits an overdue firing below the automation's concurrency limit", async () => {
+      const store = new AutomationStore(env.DB);
+      const now = Date.now();
+      await store.create(
+        makeAutomation({ id: "auto-conc-below", next_run_at: now - 60_000, max_concurrent_runs: 3 })
+      );
+
+      // Two firings in flight, each its own invocation: one short of the bound.
+      for (const suffix of ["a", "b"]) {
+        await seedRun(
+          makeRunRow("auto-conc-below", {
+            id: `run-conc-below-${suffix}`,
+            invocation_id: `inv-conc-below-${suffix}`,
+            status: "running",
+            session_id: `sess-conc-below-${suffix}`,
+            started_at: now - 120_000,
+            created_at: now - 120_000,
+          })
+        );
+      }
+
+      await createScheduler().tick();
+
+      const runs = await fetchRuns("auto-conc-below");
+      expect(runs).toHaveLength(3);
+      expect(new Set(runs.map((run) => run.invocation_id)).size).toBe(3);
+      const { invocations } = await store.listInvocations("auto-conc-below", {
+        limit: 10,
+        offset: 0,
+      });
+      expect(invocations.filter((invocation) => invocation.status === "skipped")).toHaveLength(0);
+    });
+
+    it("skips an overdue firing at the automation's concurrency limit", async () => {
+      const store = new AutomationStore(env.DB);
+      const now = Date.now();
+      await store.create(
+        makeAutomation({ id: "auto-conc-at", next_run_at: now - 60_000, max_concurrent_runs: 3 })
+      );
+
+      for (const suffix of ["a", "b", "c"]) {
+        await seedRun(
+          makeRunRow("auto-conc-at", {
+            id: `run-conc-at-${suffix}`,
+            invocation_id: `inv-conc-at-${suffix}`,
+            status: "running",
+            session_id: `sess-conc-at-${suffix}`,
+            started_at: now - 120_000,
+            created_at: now - 120_000,
+          })
+        );
+      }
+
+      await createScheduler().tick();
+
+      // No fourth run: the firing is a childless skip whose schedule still
+      // advances, the same disposition a serialized automation gets.
+      expect(await fetchRuns("auto-conc-at")).toHaveLength(3);
+      const { invocations } = await store.listInvocations("auto-conc-at", { limit: 10, offset: 0 });
+      const skipped = invocations.filter((invocation) => invocation.status === "skipped");
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]!.skipReason).toBe("concurrent_run_active");
+      expect(skipped[0]!.runs).toHaveLength(0);
+      expect((await store.getById("auto-conc-at"))!.next_run_at!).toBeGreaterThan(now);
+    });
+
+    it("starts at most one firing per tick however much headroom the limit leaves", async () => {
+      const store = new AutomationStore(env.DB);
+      const now = Date.now();
+      await store.create(
+        makeAutomation({
+          id: "auto-conc-onepertick",
+          next_run_at: now - 60_000,
+          max_concurrent_runs: 5,
+        })
+      );
+
+      // The tick advances next_run_at past the slot it claimed, so concurrency
+      // builds one cron interval at a time rather than as a burst.
+      await createScheduler().tick();
+      expect(await fetchRuns("auto-conc-onepertick")).toHaveLength(1);
+      await createScheduler().tick();
+      expect(await fetchRuns("auto-conc-onepertick")).toHaveLength(1);
+      expect((await store.getById("auto-conc-onepertick"))!.next_run_at!).toBeGreaterThan(now);
+    });
+
+    it("bounds firings rather than runs, so one fan-out firing cannot exhaust the limit", async () => {
+      const store = new AutomationStore(env.DB);
+      const now = Date.now();
+      await store.create(
+        makeAutomation({
+          id: "auto-conc-fanout",
+          next_run_at: now - 60_000,
+          max_concurrent_runs: 2,
+        })
+      );
+
+      // One firing that fanned out over three targets holds one slot.
+      for (const suffix of ["a", "b", "c"]) {
+        await seedRun(
+          makeRunRow("auto-conc-fanout", {
+            id: `run-conc-fanout-${suffix}`,
+            invocation_id: "inv-conc-fanout-shared",
+            status: "running",
+            session_id: `sess-conc-fanout-${suffix}`,
+            started_at: now - 120_000,
+            created_at: now - 120_000,
+          })
+        );
+      }
+
+      await createScheduler().tick();
+
+      const runs = await fetchRuns("auto-conc-fanout");
+      expect(runs).toHaveLength(4);
+      expect(new Set(runs.map((run) => run.invocation_id)).size).toBe(2);
+    });
+
     it("processes overdue automations (creates run, advances schedule)", async () => {
       const store = new AutomationStore(env.DB);
       const now = Date.now();
@@ -719,7 +915,9 @@ describe("Scheduler (integration)", () => {
       for (const blocked of blockedTriggers) {
         expect(blocked).toMatchObject({
           status: "rejected",
-          reason: expect.objectContaining({ message: "An active run already exists" }),
+          reason: expect.objectContaining({
+            message: "The automation is at its concurrent run limit",
+          }),
         });
       }
 
@@ -816,8 +1014,46 @@ describe("Scheduler (integration)", () => {
       );
 
       await expect(createScheduler().trigger("auto-trig1", asPerson("user-1"))).rejects.toThrow(
-        "An active run already exists"
+        "The automation is at its concurrent run limit"
       );
+    });
+
+    it("rejects a manual trigger only once the automation is at its concurrency limit", async () => {
+      const store = new AutomationStore(env.DB);
+      const now = Date.now();
+      await store.create(makeAutomation({ id: "auto-trig-bound", max_concurrent_runs: 2 }));
+      await seedRun(
+        makeRunRow("auto-trig-bound", {
+          id: "run-trig-bound-a",
+          status: "running",
+          session_id: "sess-trig-bound-a",
+          started_at: now,
+        })
+      );
+
+      const sessionFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+        if (path === "/internal/init") return Response.json({ status: "ok" });
+        if (path === "/internal/prompt") {
+          return Response.json({ messageId: "msg-trig-bound", status: "queued" });
+        }
+        return new Response("Not Found", { status: 404 });
+      });
+      const schedulerEnv = createCloudflareEnv({
+        ...env,
+        SESSION: {
+          idFromName: vi.fn((name: string) => name),
+          get: vi.fn(() => ({ fetch: sessionFetch })),
+        } as unknown as DurableObjectNamespace,
+      });
+
+      await createScheduler(schedulerEnv).trigger("auto-trig-bound", asPerson("user-1"));
+      expect(await fetchRuns("auto-trig-bound")).toHaveLength(2);
+
+      await expect(
+        createScheduler(schedulerEnv).trigger("auto-trig-bound", asPerson("user-1"))
+      ).rejects.toThrow("The automation is at its concurrent run limit");
+      expect(await fetchRuns("auto-trig-bound")).toHaveLength(2);
     });
 
     it("requires the requester to have session execution authority", async () => {

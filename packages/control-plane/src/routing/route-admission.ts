@@ -1,5 +1,6 @@
 /** Framework-neutral authentication and authorization for a matched route. */
 
+import type { PermissionId } from "@open-inspect/shared/rbac";
 import { authenticate, isAuthError } from "../auth/authenticate";
 import { canonicalUserIdOf, type Principal } from "../auth/principal";
 import { PersonalAccessTokenStore } from "../db/personal-access-tokens";
@@ -19,11 +20,12 @@ import { SessionIndexStore } from "../db/session-index";
 import type { RequestContext } from "../http/request-context";
 import { error, json } from "../http/responses";
 import { createLogger } from "../logger";
-import type {
-  ActorlessServiceGrant,
-  RouteAdmissionPolicy,
-  RouteAuthorizationRequirement,
-  RouteParams,
+import {
+  personalAccessTokenRequirements,
+  type ActorlessServiceGrant,
+  type RouteAdmissionPolicy,
+  type RouteAuthorizationRequirement,
+  type RouteParams,
 } from "../routes/shared";
 import type { Env } from "../types";
 import { logPrincipal } from "./request-lifecycle";
@@ -93,7 +95,7 @@ export function enforceRoutePrincipal(
 ): AuthorizationFailure | null {
   const authentication = policy.authentication;
   if (principal.kind === "personal-access-token") {
-    if (policy.personalAccessTokens === "accept") return null;
+    if (policy.personalAccessTokens !== undefined) return null;
     return authorizationDenial(
       json(
         {
@@ -296,9 +298,18 @@ function authorizationUserId(ctx: RequestContext): string | null {
 function actorlessGrantMatches(
   grant: ActorlessServiceGrant,
   service: string,
-  params: RouteParams
+  params: RouteParams,
+  query: URLSearchParams
 ): boolean {
   if (grant.service !== service) return false;
+  if (
+    grant.slackPostOnly &&
+    (query.get("purpose") !== "slack-post" ||
+      query.getAll("channel").length !== 1 ||
+      parseChannelScope(query.get("channel") ?? "")?.provider !== "slack")
+  ) {
+    return false;
+  }
   return Object.entries(grant.pathParams ?? {}).every(
     ([name, expected]) => params[name] === expected
   );
@@ -307,6 +318,7 @@ function actorlessGrantMatches(
 function enforceServiceRouteAuthorization(
   policy: RouteAdmissionPolicy,
   params: RouteParams,
+  query: URLSearchParams,
   ctx: RequestContext,
   evidence: AuthorizationEvidence
 ): AuthorizationFailure | null {
@@ -354,7 +366,7 @@ function enforceServiceRouteAuthorization(
     return null;
   }
   const granted = authorization.service.actorlessGrants?.some((grant) =>
-    actorlessGrantMatches(grant, principal.service, params)
+    actorlessGrantMatches(grant, principal.service, params, query)
   );
   if (granted) {
     evidence.requirements.push({ kind: "actorless-service-grant", service: principal.service });
@@ -364,7 +376,9 @@ function enforceServiceRouteAuthorization(
 }
 
 async function enforcePermissionRequirement(
-  requirement: Extract<RouteAuthorizationRequirement, { kind: "permission" }>,
+  requirement:
+    | Extract<RouteAuthorizationRequirement, { kind: "permission" }>
+    | { kind: "personal-access-token-permission"; permission: PermissionId },
   ctx: RequestContext,
   evidence: AuthorizationEvidence
 ): Promise<AuthorizationFailure | null> {
@@ -541,7 +555,8 @@ function allowed(
 /**
  * Ordered trust transition for an authenticated request: principal kind,
  * sandbox capability, service capability and ceiling, Slack write scope, actor finalization,
- * active canonical subject, then route permission and resource requirements.
+ * active canonical subject, a token's own requirements, then route permission and resource
+ * requirements.
  */
 async function enforceRouteAuthorization(
   policy: RouteAdmissionPolicy,
@@ -572,7 +587,13 @@ async function enforceRouteAuthorization(
     return allowed(policy, "sandbox", evidence);
   }
 
-  const serviceFailure = enforceServiceRouteAuthorization(policy, params, ctx, evidence);
+  const serviceFailure = enforceServiceRouteAuthorization(
+    policy,
+    params,
+    new URL(request.url).searchParams,
+    ctx,
+    evidence
+  );
   if (serviceFailure) return resultForFailure(serviceFailure);
 
   const ceilingFailure = enforceStaticServicePermissionCeiling(policy, ctx, evidence);
@@ -587,6 +608,19 @@ async function enforceRouteAuthorization(
 
     const activeUserFailure = await enforceActiveUser(ctx, evidence);
     if (activeUserFailure) return resultForFailure(activeUserFailure);
+  }
+
+  // What the route requires of a token alone, checked against the grant-narrowed authorization.
+  // Every other principal is unaffected, so a browser user keeps the route as it was.
+  if (principal.kind === "personal-access-token") {
+    for (const permission of personalAccessTokenRequirements(policy.personalAccessTokens)) {
+      const failure = await enforcePermissionRequirement(
+        { kind: "personal-access-token-permission", permission },
+        ctx,
+        evidence
+      );
+      if (failure) return resultForFailure(failure);
+    }
   }
 
   if (policy.authorization.kind === "active-user") {
@@ -625,7 +659,7 @@ async function enforceRouteAuthorization(
  * Record that a token was presented, off the request's critical path. Here rather than in
  * `authenticate()`, whose narrow port has no background tasks.
  */
-function recordPersonalAccessTokenUse(ctx: RequestContext, tokenId: string): void {
+export function recordPersonalAccessTokenUse(ctx: RequestContext, tokenId: string): void {
   ctx.executionCtx.submit(
     () => new PersonalAccessTokenStore(ctx.db).touchLastUsed(tokenId, Date.now()),
     { name: "personal-access-token.touch-last-used", context: { token_id: tokenId } }

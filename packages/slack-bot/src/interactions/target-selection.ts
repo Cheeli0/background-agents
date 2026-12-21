@@ -11,7 +11,8 @@ import { fetchInteractiveThreadContext } from "../interactive-thread-context";
 import { createLogger } from "../logger";
 import { resolveChannelBinding } from "../channel-bindings";
 import { lookupThreadSession, THREAD_CLOSED_MESSAGE } from "../sessions/thread-session-store";
-import { buildWorkingMessage, scheduleStartingStatus } from "../messages/blocks";
+import { createStartingStatus } from "../messages/blocks";
+import { addWorkingReaction, removeWorkingReaction } from "../reactions";
 import { formatAttributedRequest } from "../messages/context";
 import {
   deleteLegacyPendingRequest,
@@ -20,8 +21,8 @@ import {
   getPendingRequest,
 } from "../pending-requests/pending-request-store";
 import {
-  announceLaunchedSession,
   loadAuthoritativeSlackLaunchSettings,
+  announceLaunchedSession,
   startSessionAndSendPrompt,
   type SlackLaunchSettings,
 } from "../sessions/session-launcher";
@@ -30,7 +31,7 @@ import { targetId, type SlackSessionTarget } from "../targets";
 import type { BackgroundTaskScheduler, Env } from "../types";
 import { resolveSlackActorIdentity } from "../user-identity";
 import { hasInlinePromptOptions } from "@open-inspect/shared/inline-prompt-flags";
-import { resolveInlinePromptOptions } from "../inline-flags";
+import { launchPlanFromTurn, resolveInlinePromptOptions } from "../inline-flags";
 
 const log = createLogger("target-selection");
 
@@ -163,8 +164,7 @@ export async function handleTargetSelection(
       : undefined;
   // `turnPlan` is the pre-`launchPlan` field, still read so a clarification
   // stored before this deploy keeps its model choice.
-  let resolvedLaunchPlan =
-    launchPlan ?? (turnPlan ? { sessionDefaults: turnPlan.effective } : undefined);
+  let resolvedLaunchPlan = launchPlan ?? (turnPlan ? launchPlanFromTurn(turnPlan) : undefined);
   let launchSettings: SlackLaunchSettings | undefined;
   if (
     !resolvedLaunchPlan &&
@@ -186,7 +186,11 @@ export async function handleTargetSelection(
     const resolvedTurn = resolveInlinePromptOptions(
       legacyInlinePromptOptions,
       launchSettings.userPreferences,
-      launchSettings.enabledModels
+      launchSettings.enabledModels,
+      {
+        providerConnections: launchSettings.providerConnections,
+        harness: launchSettings.userPreferences.harness,
+      }
     );
     if (!resolvedTurn.ok) {
       await postMessage(env.SLACK_BOT_TOKEN, channel, resolvedTurn.error, {
@@ -194,7 +198,7 @@ export async function handleTargetSelection(
       });
       return;
     }
-    resolvedLaunchPlan = { sessionDefaults: resolvedTurn.turnPlan.effective };
+    resolvedLaunchPlan = launchPlanFromTurn(resolvedTurn.turnPlan);
   }
   const target = await resolveTargetValue(env, selectedValue, traceId, channel, userId);
   if (!target) {
@@ -268,13 +272,11 @@ export async function handleTargetSelection(
     target_kind: target.kind,
     target_id: targetId(target),
   });
-  scheduleStartingStatus(scheduleBackground, env, channel, threadKey, traceId);
-  const ack = buildWorkingMessage();
-  const ackResult = await postMessage(env.SLACK_BOT_TOKEN, channel, ack.text, {
-    thread_ts: threadKey,
-    blocks: ack.blocks,
-  });
-  const ackTs = ackResult.ok ? ackResult.ts : undefined;
+  const startingStatus = createStartingStatus(scheduleBackground, env, channel, traceId);
+  // Records written before the source message was kept have nothing to react to.
+  const reacted = sourceMessageTs
+    ? await addWorkingReaction(env, channel, sourceMessageTs, traceId)
+    : false;
   const actor = await resolveSlackActorIdentity(env.SLACK_BOT_TOKEN, userId);
   // Records written before deferred attribution already contain deliverable text.
   const messageText = unattributedPrompt
@@ -289,7 +291,8 @@ export async function handleTargetSelection(
     actor,
     // New records preserve the original causal checkpoint. The fallback keeps
     // pending requests written by older deployments deliverable.
-    messageTs: sourceMessageTs ?? ackTs ?? messageTs,
+    messageTs: sourceMessageTs ?? messageTs,
+    reactionMessageTs: reacted ? sourceMessageTs : undefined,
     previousMessages,
     channelName,
     channelDescription,
@@ -298,12 +301,21 @@ export async function handleTargetSelection(
     imageOnly,
     launchPlan: resolvedLaunchPlan,
     launchSettings,
+    startingStatus,
+    // Newer records hold the request text itself; older ones hold the attributed prompt.
+    statusTitle: unattributedPrompt ? message : undefined,
     traceId,
   });
   // A failed launch leaves the pending request in place and tells the user to
   // try again, so the picker is their retry control: only retire it once the
   // launch has committed.
-  if (!sessionResult) return;
+  if (!sessionResult) {
+    startingStatus.clear();
+    if (reacted && sourceMessageTs) {
+      await removeWorkingReaction(env, channel, sourceMessageTs, traceId);
+    }
+    return;
+  }
 
   // Retire the authoritative state first. The Slack call below can burn the
   // client's full request timeout, and a concurrent click that reads a
@@ -314,12 +326,9 @@ export async function handleTargetSelection(
     await deleteLegacyPendingRequest(env, channel, threadKey);
   }
   await retireTargetClarificationPrompt(env, channel, messageTs, target, traceId);
-  if (ackTs) {
-    await announceLaunchedSession(
-      env,
-      { channel, threadTs: threadKey, ackTs, ownerUserId: userId, session: sessionResult },
-      scheduleBackground,
-      traceId
-    );
-  }
+  await announceLaunchedSession(
+    env,
+    { channel, threadTs: threadKey, ownerUserId: userId, session: sessionResult },
+    traceId
+  );
 }

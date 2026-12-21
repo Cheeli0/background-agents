@@ -1,9 +1,9 @@
 "use client";
 
-import type { AutomationTriggerType } from "@open-inspect/shared/triggers";
+import type { AutomationTriggerChoice } from "./automation-form-policy";
 
 interface TriggerOption {
-  type: AutomationTriggerType;
+  type: AutomationTriggerChoice;
   label: string;
   description: string;
   comingSoon?: boolean;
@@ -31,6 +31,11 @@ const TRIGGER_OPTIONS: TriggerOption[] = [
     description: "Trigger on PR, issue, or CI events",
   },
   {
+    type: "github_command",
+    label: "GitHub Command",
+    description: "Trigger when a PR or issue comment has a /command",
+  },
+  {
     type: "slack_event",
     label: "Slack Message",
     description: "Trigger on messages in watched channels",
@@ -44,8 +49,8 @@ const TRIGGER_OPTIONS: TriggerOption[] = [
 ];
 
 interface TriggerTypeSelectorProps {
-  value: AutomationTriggerType;
-  onChange: (type: AutomationTriggerType) => void;
+  value: AutomationTriggerChoice;
+  onChange: (type: AutomationTriggerChoice) => void;
   disabled?: boolean;
   /** Id of the visible heading that names this group of mutually exclusive choices. */
   labelledBy?: string;

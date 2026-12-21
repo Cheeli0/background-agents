@@ -70,6 +70,7 @@ Open **Automations** in the sidebar to see the automations available to you in t
 | Sentry Alert    | A Sentry Custom Integration delivers a new error, regression, or metric alert | Available                                       |
 | Slack Message   | Someone posts a matching message in a watched Slack channel                   | Available                                       |
 | GitHub Event    | A pull request, issue, comment, check suite, or workflow run event arrives    | Available when the GitHub bot is deployed       |
+| GitHub Command  | A comment on a pull request or issue starts with a slash command              | Available when the GitHub bot is deployed       |
 | Linear Event    | Linear issue activity                                                         | Planned (shown as "Soon" in the trigger picker) |
 
 The trigger type is fixed after creation. To change it, create a new automation.
@@ -154,7 +155,7 @@ Content-Type: application/json
 
 The request must authenticate as an authorized human user. The replacement must be active and able to execute the stored targets; for a team automation they must belong to the active owning team. A successful change records `automation.executor_changed` in the [audit log](/administration/audit-log). This is an API operation, not a documented UI reassignment control.
 
-Reading an automation or its run history does not automatically grant access to generated sessions. When a session is not readable, its ID, title, and artifact summary are redacted from run history. Owner break-glass does not enumerate private session details in run lists; an individual run read can apply audited break-glass. See [Workspace access](/administration/workspace-access#how-automation-access-works) and [Teams](/administration/teams).
+Reading an automation or its run history does not automatically grant access to generated sessions. When a session is not readable, its ID, title, artifact summary, and cost are redacted from run history. Owner break-glass does not enumerate private session details in run lists; an individual run read can apply audited break-glass. See [Workspace access](/administration/workspace-access#how-automation-access-works) and [Teams](/administration/teams).
 
 ## Automation statuses
 
@@ -181,11 +182,26 @@ Each recorded invocation appears as one row in the automation's **Run History**.
 | Skipped         | A previous run was still active, or a scheduled firing was denied execution authorization.                          |
 | Unauthorized    | GitHub event admission found no owning-team grant for the repository (`repo_not_granted`); no session was launched. |
 
-When the linked session is readable, click **View session** on a row to open its output and artifacts. Rows with redacted session details do not grant access to the session.
+When the linked session is readable, click **View session** on a row to open its output and artifacts, and the row shows what the session and the sub-sessions you can read have cost so far. A multi-repository firing shows the total of its readable runs. Rows with redacted session details do not grant access to the session.
+
+## Last 30 days
+
+Above the configuration, the automation page summarizes its last 30 days, counted in whole UTC days as on the [Analytics](/administration/analytics) page:
+
+| Figure        | Meaning                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Runs          | Runs started in the window, one per repository or target of a firing. Skipped runs are not included.                            |
+| Failed        | The share of those runs that ended **Failed** or **Unauthorized**, with their count.                                            |
+| Skipped       | Runs and firings that were skipped without doing work.                                                                          |
+| Spend         | Cost incurred in the window by the runs' sessions and their sub-sessions, on the day it was incurred, whenever the run started. |
+| Per run       | Spend divided by runs.                                                                                                          |
+| Per merged PR | Spend divided by the pull requests from those sessions that merged in the window, with their count. A dash until one merges.    |
+
+The chart stacks each day's spend by the outcome of the run it belongs to: completed (including runs still in progress) or failed. A session continued by several runs, such as a Slack thread, counts once, as failed if any of its runs failed. Run counts include every run, like Run History; spend and pull requests include only sessions you can read. **Open in Analytics** opens the Cost tab for automation sessions, where each automation has its own row, and appears only for members who can view Analytics.
 
 ## Concurrency
 
-Scheduled and manual triggers allow one active run per automation: a schedule slot that comes due during an active run is recorded as **Skipped**, and **Trigger Now** is rejected. Event-driven triggers use per-event concurrency keys, so unrelated events (for example two different pull requests) can run at the same time. The scheduled rules are in [Schedules](/automations/schedules#one-active-run-at-a-time); event rules are on each trigger's page.
+Scheduled and manual triggers allow one active run per automation by default, and a recurring schedule can raise that to 10 with **Concurrent runs**: a schedule slot that comes due at the limit is recorded as **Skipped**, and **Trigger Now** is rejected. Event-driven triggers use per-event concurrency keys, so unrelated events (for example two different pull requests) can run at the same time. The scheduled rules are in [Schedules](/automations/schedules#concurrent-runs); event rules are on each trigger's page.
 
 ## Auto-pause after failures
 
@@ -197,7 +213,9 @@ Click **Resume** to re-enable the automation. Resuming resets the failure counte
 
 ## Execution timeout
 
-Each run's session has an execution budget: the sandbox timeout in effect for the run's repository or environment (see [Sandbox settings](/configure/sandbox-settings)), otherwise the operator's `EXECUTION_TIMEOUT_MS`, otherwise 2 hours. The session fails the prompt at the budget, and the run fails with it. If that completion never reaches the scheduler, a sweep fails the run with reason `execution_timeout` after an additional grace period of 100 minutes. A run that reports success after the sweep already declared it lost is corrected back to Completed, but the failure strike already counted stays until the next fully successful firing.
+Each run's session has an execution budget: the automation's own **Time budget**, when set; otherwise the sandbox timeout in effect for the run's repository or environment (see [Sandbox settings](/configure/sandbox-settings)); otherwise the operator's `EXECUTION_TIMEOUT_MS`; otherwise 2 hours. The session fails the prompt at the budget, and the run fails with it. If that completion never reaches the scheduler, a sweep fails the run with reason `execution_timeout` after an additional grace period of 100 minutes. A run that reports success after the sweep already declared it lost is corrected back to Completed, but the failure strike already counted stays until the next fully successful firing.
+
+To give one automation a different budget without changing its repository's settings, set **Time budget** in the automation's agent settings. It replaces the inherited sandbox timeout, longer or shorter, for that automation's runs only, from 15 minutes to 24 hours; **Repository default** inherits. Runs already in progress keep the budget they started with. The field is hidden on sandbox providers without a configurable timeout, and Vercel still caps the lifetime at 45 minutes. If a target repository's final snapshot buffer is at least as long as the automation's budget, the run fails to launch and says why.
 
 ## Limits
 
@@ -213,6 +231,7 @@ Each run's session has an execution budget: the sandbox timeout in effect for th
 | Consecutive failures before auto-pause       | 3                                                                                                             |
 | Launch retries per scheduled run             | Up to 5 (none by default)                                                                                     |
 | Run execution timeout                        | The session's execution budget (2 hours by default), plus a 100-minute sweep grace before `execution_timeout` |
+| Per-automation time budget                   | 15 minutes to 24 hours; unset inherits the repository or environment sandbox timeout                          |
 
 ## Next steps
 

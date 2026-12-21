@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaArtifactInfo } from "@open-inspect/shared/types/artifacts";
 import { ProtectedReadError } from "@open-inspect/shared/completion/extractor";
@@ -37,11 +38,9 @@ function makeEnv(
     DEPLOYMENT_NAME: "test",
     CONTROL_PLANE_URL: "https://control-plane.test",
     WEB_APP_URL: "https://app.test",
-    DEFAULT_MODEL: "anthropic/claude-haiku-4-5",
-    CLASSIFICATION_MODEL: "anthropic/claude-haiku-4-5",
+    DEFAULT_MODEL: TEST_MODELS.default,
     SLACK_BOT_TOKEN: "xoxb-test",
     SLACK_SIGNING_SECRET: "signing-secret",
-    ANTHROPIC_API_KEY: "test-key",
     SERVICE_AUTH_SECRET: "internal-secret",
   };
 }
@@ -115,7 +114,7 @@ describe("deliverMediaArtifacts", () => {
       sessionId: "session-1",
       repoId: "acme/app",
       repoFullName: "acme/app",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.default,
       createdAt: 1,
       closed: true,
     });

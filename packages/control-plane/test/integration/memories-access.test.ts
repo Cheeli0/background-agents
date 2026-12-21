@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { createExecutionContext, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRecordStore } from "../../src/db/memory-records";
@@ -226,7 +227,7 @@ describe("memory shared-scope authorization", () => {
     const created = await request(
       "/sessions",
       "POST",
-      { repoOwner: repo.repoOwner, repoName: repo.repoName },
+      { repoOwner: repo.repoOwner, repoName: repo.repoName, model: TEST_MODELS.default },
       OUTSIDER
     );
     expect(created.status).toBe(201);
@@ -249,7 +250,7 @@ describe("memory shared-scope authorization", () => {
     ]);
     const record = await createRecord(devPartition);
     const target = { environmentId: "dev", teamId: "engineering" };
-    const created = await request("/sessions", "POST", target);
+    const created = await request("/sessions", "POST", { ...target, model: TEST_MODELS.default });
     expect(created.status).toBe(201);
     const { sessionId } = await created.json<{ sessionId: string }>();
     const pinned = (
@@ -267,7 +268,7 @@ describe("memory shared-scope authorization", () => {
     await env.DB.prepare(
       `INSERT INTO automations
       (id, name, instructions, schedule_cron, model, next_run_at, created_by, user_id, created_at, updated_at)
-      VALUES ('memory-auto', 'Memory automation', 'Run tests', '0 9 * * *', 'anthropic/claude-sonnet-5-5', 1, ?, ?, 1, 1)`
+      VALUES ('memory-auto', 'Memory automation', 'Run tests', '0 9 * * *', '${TEST_MODELS.default}', 1, ?, ?, 1, 1)`
     )
       .bind(OUTSIDER, OUTSIDER)
       .run();

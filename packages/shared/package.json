@@ -30,6 +30,10 @@
       "import": "./dist/models.js",
       "types": "./dist/models.d.ts"
     },
+    "./model-providers": {
+      "import": "./dist/model-providers.js",
+      "types": "./dist/model-providers.d.ts"
+    },
     "./harnesses": {
       "import": "./dist/harnesses.js",
       "types": "./dist/harnesses.d.ts"
@@ -86,6 +90,10 @@
       "import": "./dist/types/personal-access-tokens.js",
       "types": "./dist/types/personal-access-tokens.d.ts"
     },
+    "./types/oauth": {
+      "import": "./dist/types/oauth.js",
+      "types": "./dist/types/oauth.d.ts"
+    },
     "./types/commit-signing": {
       "import": "./dist/types/commit-signing.js",
       "types": "./dist/types/commit-signing.d.ts"
@@ -109,6 +117,14 @@
     "./types/github-identity": {
       "import": "./dist/types/github-identity.js",
       "types": "./dist/types/github-identity.d.ts"
+    },
+    "./github-app-requirements": {
+      "import": "./dist/github-app-requirements.js",
+      "types": "./dist/github-app-requirements.d.ts"
+    },
+    "./types/github-app-configuration": {
+      "import": "./dist/types/github-app-configuration.js",
+      "types": "./dist/types/github-app-configuration.d.ts"
     },
     "./types/github-autofix": {
       "import": "./dist/types/github-autofix.js",
@@ -269,18 +285,19 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "lint": "eslint src/",
-    "lint:fix": "eslint src/ --fix",
+    "lint": "oxlint -c ../../oxlint.config.ts src/",
+    "lint:fix": "oxlint -c ../../oxlint.config.ts src/ --fix",
     "generate:memory-contract": "UPDATE_MEMORY_CONTRACT=1 vitest run src/memory-tools.test.ts"
   },
   "devDependencies": {
+    "@octokit/webhooks": "^14.3.0",
     "@vitest/coverage-v8": "^5.1.0",
-    "typescript": "^5.7.2",
+    "oxc-parser": "^0.162.0",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   },
   "dependencies": {
-    "@octokit/webhooks-types": "^7.6.1",
-    "cron-parser": "^5.10.4",
+    "cron-parser": "^5.10.7",
     "zod": "^4.6.7"
   }
 }

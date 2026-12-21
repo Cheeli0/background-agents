@@ -7,6 +7,7 @@ import {
   type KeyboardShortcutPreferences,
 } from "@open-inspect/shared/types/keyboard-shortcuts";
 import type { TeamResponse } from "@/hooks/use-teams";
+import type { ModelProviderConnectionStatus } from "@open-inspect/shared/model-providers";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 
 expect.extend(matchers);
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => {
   return {
     userId: "user-1",
     routerPush: vi.fn(),
+    toast: vi.fn(),
     toastError: vi.fn(),
     mutateMock: vi.fn(),
     reposValue: [] as Array<{
@@ -78,6 +80,7 @@ const mocks = vi.hoisted(() => {
       archivedAt: null;
     }>,
     providerAccountsLoadingValue: false,
+    modelProvidersValue: [] as ModelProviderConnectionStatus[],
     skillPreview: {
       skills: [
         {
@@ -150,7 +153,9 @@ vi.mock("@/hooks/use-active-team", () => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mocks.routerPush }),
 }));
-vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }));
+vi.mock("sonner", () => ({
+  toast: Object.assign((...args: unknown[]) => mocks.toast(...args), { error: mocks.toastError }),
+}));
 
 vi.mock("swr", () => ({
   // Home uses the default export only for the picker's prebuild-status text.
@@ -176,7 +181,9 @@ vi.mock("@/components/model-reasoning-selector", () => ({
     harness,
     onHarnessChange,
     onModelChange,
+    availableHarnesses,
   }: {
+    availableHarnesses?: readonly string[];
     disabled?: boolean;
     harness?: string | null;
     onHarnessChange?: (harness: "opencode" | "claude") => void;
@@ -188,6 +195,7 @@ vi.mock("@/components/model-reasoning-selector", () => ({
         disabled={disabled}
         aria-label={harness ? `Agent, model and effort: ${harness}` : "Model and effort"}
         data-agent-editable={onHarnessChange ? "true" : "false"}
+        data-available-harnesses={availableHarnesses?.join(",")}
       >
         Model and effort
       </button>
@@ -251,6 +259,15 @@ vi.mock("@/hooks/use-provider-accounts", () => ({
   }),
 }));
 
+vi.mock("@/hooks/use-model-providers", () => ({
+  useModelProviders: () => ({
+    providers: mocks.modelProvidersValue,
+    loading: false,
+    error: undefined,
+    refresh: vi.fn(),
+  }),
+}));
+
 vi.mock("@/hooks/use-managed-skills", () => ({
   useSkillProfiles: () => ({ profiles: [], loading: false }),
   useSkillResolutionPreview: mocks.skillResolutionPreview,
@@ -270,11 +287,12 @@ beforeEach(() => {
   mocks.enabledModelOptionsValue = [
     {
       category: "Anthropic",
-      models: [{ id: DEFAULT_MODEL, name: "Claude Sonnet 4.6", description: "" }],
+      models: [{ id: DEFAULT_MODEL, name: "Claude Sonnet 5.5", description: "" }],
     },
   ];
   mocks.providerAccountsValue = [];
   mocks.providerAccountsLoadingValue = false;
+  mocks.modelProvidersValue = [];
   mocks.keyboardShortcuts = DEFAULT_KEYBOARD_SHORTCUTS;
   mocks.canCreateSession = true;
   mocks.userId = "user-1";
@@ -286,6 +304,7 @@ beforeEach(() => {
   mocks.requireTeamOnCreate = false;
   mocks.setActiveTeam.mockReset();
   mocks.routerPush.mockReset();
+  mocks.toast.mockReset();
   mocks.toastError.mockReset();
   mocks.mutateMock.mockReset();
   mocks.skillResolutionPreview.mockReset().mockImplementation(() => ({

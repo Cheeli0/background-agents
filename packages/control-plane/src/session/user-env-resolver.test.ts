@@ -6,8 +6,32 @@
  * round-trips via encryptToken), so these tests pin the observable throw and
  * return surface rather than the fakes.
  */
+import { TEST_MODELS } from "@open-inspect/shared/models";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import type { ModelProviderId } from "@open-inspect/shared/model-providers";
+import type { Env } from "../types";
 
-import { describe, it, expect } from "vitest";
+const storedProviderKeys = vi.hoisted(
+  () => new Map<string, { fields: Record<string, string | Record<string, string>> }>()
+);
+const unreadableProviderKeys = vi.hoisted(() => new Set<string>());
+vi.mock("../db/provider-api-keys", () => ({
+  listConfiguredApiKeyProviders: async () => [...storedProviderKeys.keys()],
+  readProviderApiKey: async (_db: unknown, _env: unknown, provider: string) => {
+    if (unreadableProviderKeys.has(provider)) throw new Error("decryption failed");
+    return storedProviderKeys.get(provider) ?? null;
+  },
+}));
+const storedAccountCredentials = vi.hoisted(
+  () => new Map<string, { payload: unknown; credentialSchemaVersion: number }>()
+);
+vi.mock("../db/provider-account-credentials", () => ({
+  ProviderCredentialStore: class {
+    async readCredentialState(accountId: string) {
+      return storedAccountCredentials.get(accountId) ?? null;
+    }
+  },
+}));
 import { UserEnvResolver } from "./user-env-resolver";
 import { resolveSessionRepoId } from "./repo-id-resolution";
 import {
@@ -21,10 +45,19 @@ import { encryptToken, generateEncryptionKey } from "../auth/crypto";
 import type { Logger } from "../logger";
 import type { SqlDatabase, SqlResult, SqlStatement } from "../db/sql-database";
 import type { SqlResult as StorageSqlResult, SqlStorage } from "./sql-storage";
-import type { SessionProviderAuthMode } from "@open-inspect/shared/types/provider-accounts";
+import type { ProviderAuthMode } from "@open-inspect/shared/types/provider-accounts";
 import type { SessionRepositoryRow, SessionRow } from "./types";
 
 const ENCRYPTION_KEY = generateEncryptionKey();
+
+function storeProviderKey(provider: ModelProviderId, envVar: string, value: string) {
+  storedProviderKeys.set(provider, { fields: { [envVar]: value } });
+}
+
+beforeEach(() => {
+  storedProviderKeys.clear();
+  storedAccountCredentials.clear();
+});
 
 // ---------------------------------------------------------------------------
 // Fakes
@@ -162,17 +195,21 @@ async function secretRows(secrets: Record<string, string>): Promise<D1Row[]> {
 }
 
 function providerAuthRows(modes: {
-  openai: SessionProviderAuthMode;
-  xai: SessionProviderAuthMode;
-  anthropic?: SessionProviderAuthMode;
+  openai: ProviderAuthMode;
+  xai: ProviderAuthMode;
+  anthropic?: ProviderAuthMode;
+  "google-vertex"?: ProviderAuthMode;
+  "amazon-bedrock"?: ProviderAuthMode;
 }): D1Row[] {
-  return (["openai", "xai", "anthropic"] as const).map((provider) => ({
-    provider,
-    auth_mode: modes[provider] ?? "api_key",
-    provider_account_id: modes[provider] === "provider_account" ? "1".repeat(32) : null,
-    selection_source: "explicit",
-    inherited_from_session_id: null,
-  }));
+  return (["openai", "xai", "anthropic", "google-vertex", "amazon-bedrock"] as const).map(
+    (provider) => ({
+      provider,
+      auth_mode: modes[provider] ?? "api_key",
+      provider_account_id: modes[provider] === "provider_account" ? "1".repeat(32) : null,
+      selection_source: "explicit",
+      inherited_from_session_id: null,
+    })
+  );
 }
 
 const API_KEY_MODES = { openai: "api_key", xai: "api_key", anthropic: "api_key" } as const;
@@ -210,7 +247,7 @@ function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     current_sha: null,
     agent_session_id: null,
     harness: "opencode",
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoning_effort: null,
     status: "active",
     status_revision: 1,
@@ -307,6 +344,7 @@ function makeHarness(
     },
     durableObjectId: "do-id-fallback",
     repoSecretsEncryptionKey: options.encryptionKey ?? ENCRYPTION_KEY,
+    env: {} as Env,
     secretsCapEnforcement: options.capEnforcement,
     log,
   });
@@ -359,8 +397,8 @@ describe("UserEnvResolver", () => {
     it("drops OpenAI endpoint overrides for a Codex session but keeps the API key", async () => {
       const h = makeHarness({ session: sessionRow({ harness: "codex" }) });
       h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
+      storeProviderKey("openai", "OPENAI_API_KEY", "sk-user");
       h.db.globalSecretRows = await secretRows({
-        OPENAI_API_KEY: "sk-user",
         OPENAI_BASE_URL: "https://proxy.example",
         KEEP: "1",
       });
@@ -372,11 +410,67 @@ describe("UserEnvResolver", () => {
     });
   });
 
+  describe("provider credentials", () => {
+    it("injects stored API keys and ignores scoped secrets with provider env names", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
+      storeProviderKey("anthropic", "ANTHROPIC_API_KEY", "stored");
+      storeProviderKey("deepseek", "DEEPSEEK_API_KEY", "ds-stored");
+      h.db.globalSecretRows = await secretRows({
+        ANTHROPIC_API_KEY: "legacy-global",
+        DEEPSEEK_API_KEY: "legacy-global",
+        KEEP: "1",
+      });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+        ANTHROPIC_API_KEY: "stored",
+        DEEPSEEK_API_KEY: "ds-stored",
+        KEEP: "1",
+      });
+      expect(await h.resolver.getProviderAuthenticationError("anthropic/model")).toBeNull();
+    });
+
+    it("skips a stored key that cannot be decrypted and still injects the others", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
+      storeProviderKey("anthropic", "ANTHROPIC_API_KEY", "stored");
+      storeProviderKey("deepseek", "DEEPSEEK_API_KEY", "ds-stored");
+      unreadableProviderKeys.add("deepseek");
+      try {
+        await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+          ANTHROPIC_API_KEY: "stored",
+        });
+      } finally {
+        unreadableProviderKeys.clear();
+      }
+    });
+
+    it("strips scoped provider secrets when nothing is stored and reports the auth error", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
+      h.db.globalSecretRows = await secretRows({ ANTHROPIC_API_KEY: "legacy-global" });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toBeUndefined();
+      expect(await h.resolver.getProviderAuthenticationError("anthropic/model")).toContain(
+        "Model Providers"
+      );
+    });
+
+    it("does not inject a stored key for a provider bound to a connected account", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows({ ...API_KEY_MODES, openai: "provider_account" });
+      storeProviderKey("openai", "OPENAI_API_KEY", "stored");
+
+      const env = await h.resolver.getUserEnvVars();
+      expect(env).toEqual({ OPENAI_OAUTH_MANAGED: "1" });
+    });
+  });
+
   describe("session-target secret fold", () => {
     it("loads team secrets from current D1 ownership without advertising team-only OAuth", async () => {
       const h = makeHarness();
       h.db.sessionIndexRow!.owner_team_id = "team_a";
-      h.db.providerAuthRows = providerAuthRows({ ...API_KEY_MODES, xai: "legacy_scoped_oauth" });
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
       h.db.globalSecretRows = await secretRows({ SHARED: "global" });
       h.db.teamSecretRowsById.set(
         "team_a",
@@ -399,15 +493,12 @@ describe("UserEnvResolver", () => {
       async (provider, environmentId) => {
         const h = makeHarness({ session: sessionRow({ environment_id: environmentId }) });
         h.db.sessionIndexRow!.owner_team_id = "team_a";
-        h.db.providerAuthRows = providerAuthRows({
-          ...API_KEY_MODES,
-          [provider]: "legacy_scoped_oauth",
-        });
+        h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
         const prefix = provider.toUpperCase();
+        storeProviderKey(provider, `${prefix}_API_KEY`, "team-api-key");
         h.db.teamSecretRowsById.set(
           "team_a",
           await secretRows({
-            [`${prefix}_API_KEY`]: "team-api-key",
             [`${prefix}_OAUTH_REFRESH_TOKEN`]: "unreadable-team-token",
           })
         );
@@ -415,38 +506,10 @@ describe("UserEnvResolver", () => {
           [`${prefix}_API_KEY`]: "team-api-key",
         });
         expect(await h.resolver.getProviderAuthenticationError(`${provider}/model`)).toBeNull();
-        h.db.teamSecretRowsById.set(
-          "team_a",
-          await secretRows({
-            [`${prefix}_OAUTH_REFRESH_TOKEN`]: "unreadable-team-token",
-          })
-        );
+        storedProviderKeys.clear();
         expect(await h.resolver.getProviderAuthenticationError(`${provider}/model`)).toContain(
           "authentication"
         );
-      }
-    );
-
-    it.each([null, "env-1"])(
-      "still advertises readable global OAuth for target %s",
-      async (environmentId) => {
-        const h = makeHarness({ session: sessionRow({ environment_id: environmentId }) });
-        h.db.sessionIndexRow!.owner_team_id = "team_a";
-        h.db.providerAuthRows = providerAuthRows({ ...API_KEY_MODES, xai: "legacy_scoped_oauth" });
-        h.db.globalSecretRows = await secretRows({
-          XAI_OAUTH_REFRESH_TOKEN: "readable-global-token",
-        });
-        h.db.teamSecretRowsById.set(
-          "team_a",
-          await secretRows({
-            XAI_API_KEY: "team-key",
-            XAI_OAUTH_REFRESH_TOKEN: "unreadable-team-token",
-          })
-        );
-        expect(await h.resolver.getUserEnvVars()).toEqual({
-          XAI_OAUTH_MANAGED: "1",
-          OPENINSPECT_USER_XAI_API_KEY: "team-key",
-        });
       }
     );
 
@@ -473,25 +536,20 @@ describe("UserEnvResolver", () => {
         memberRows: [memberRow(0, "acme", "web", 90101), memberRow(1, "acme", "backend", 90102)],
         encryptionKey: ENCRYPTION_KEY,
       });
-      h.db.providerAuthRows = providerAuthRows({
-        openai: "api_key",
-        xai: "legacy_scoped_oauth",
-        anthropic: "api_key",
-      });
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
       h.db.globalSecretRows = await secretRows({ SHARED: "global", ONLY_GLOBAL: "g" });
       h.db.repoSecretRowsByRepoId.set(90101, await secretRows(primarySecrets));
       h.db.repoSecretRowsByRepoId.set(90102, await secretRows(secondarySecrets));
       return h;
     }
 
-    it("folds members with the primary winning, and excludes secondary repos from the managed broker env", async () => {
+    it("folds members with the primary winning", async () => {
       const h = await foldHarness(
         { SHARED: "backend", ONLY_BACKEND: "b", XAI_OAUTH_REFRESH_TOKEN: "legacy-xai" },
         { SHARED: "web", ONLY_WEB: "w" }
       );
 
-      // The secondary's legacy OAuth token is stripped from the exposed env and,
-      // because only global + primary feed broker secrets, does NOT mark xai managed.
+      // The secondary's legacy OAuth token is stripped from the exposed env.
       await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
         SHARED: "web",
         ONLY_GLOBAL: "g",
@@ -500,7 +558,7 @@ describe("UserEnvResolver", () => {
       });
     });
 
-    it("marks a provider managed when the legacy token comes from the primary repo", async () => {
+    it("does not mark a provider managed from a legacy token in the primary repo", async () => {
       const h = await foldHarness(
         { SHARED: "backend", ONLY_BACKEND: "b" },
         { SHARED: "web", ONLY_WEB: "w", XAI_OAUTH_REFRESH_TOKEN: "legacy-xai" }
@@ -511,7 +569,6 @@ describe("UserEnvResolver", () => {
         ONLY_GLOBAL: "g",
         ONLY_WEB: "w",
         ONLY_BACKEND: "b",
-        XAI_OAUTH_MANAGED: "1",
       });
     });
 
@@ -527,23 +584,17 @@ describe("UserEnvResolver", () => {
         session: sessionRow({ environment_id: "env-1" }),
         encryptionKey: ENCRYPTION_KEY,
       });
-      h.db.providerAuthRows = providerAuthRows({
-        openai: "api_key",
-        xai: "legacy_scoped_oauth",
-        anthropic: "api_key",
-      });
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
       h.db.globalSecretRows = await secretRows({ SHARED: "global", ONLY_GLOBAL: "g" });
       h.db.environmentSecretRowsById.set(
         "env-1",
         await secretRows({ SHARED: "env", FROM_ENV: "e", XAI_OAUTH_REFRESH_TOKEN: "legacy-xai" })
       );
 
-      // Environment sources also feed the broker env, so the legacy token marks xai managed.
       await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
         SHARED: "env",
         ONLY_GLOBAL: "g",
         FROM_ENV: "e",
-        XAI_OAUTH_MANAGED: "1",
       });
       expect(h.db.queries.some((query) => query.includes("repo_secrets"))).toBe(false);
     });
@@ -721,13 +772,319 @@ describe("UserEnvResolver", () => {
       }
     );
 
-    it("returns null for non-subscription providers", async () => {
+    it("returns null for providers without a subscription method", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
+
+      await expect(
+        h.resolver.getProviderAuthenticationError("deepseek/deepseek-chat")
+      ).resolves.toBeNull();
+    });
+
+    it("requires a stored key for an api_key Anthropic session", async () => {
       const h = makeHarness();
       h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
 
       await expect(
         h.resolver.getProviderAuthenticationError("anthropic/claude-sonnet-5-5")
+      ).resolves.toContain("Model Providers");
+      storeProviderKey("anthropic", "ANTHROPIC_API_KEY", "stored");
+      await expect(
+        h.resolver.getProviderAuthenticationError("anthropic/claude-sonnet-5-5")
       ).resolves.toBeNull();
+    });
+  });
+
+  describe("google-vertex credentials", () => {
+    const VERTEX_ACCOUNT_ID = "1".repeat(32);
+    const VERTEX_MODEL = "google-vertex/gemini-4-hydrogen";
+
+    function vertexModes(mode: ProviderAuthMode) {
+      return { ...API_KEY_MODES, "google-vertex": mode } as const;
+    }
+
+    function storeServiceAccount(fields: Record<string, string | Record<string, string>> = {}) {
+      storedProviderKeys.set("google-vertex", {
+        fields: {
+          serviceAccountJson: '{"type":"service_account"}',
+          project: "demo-project",
+          location: "us-east5",
+          ...fields,
+        },
+      });
+    }
+
+    function storeKeylessAccount(fields: Record<string, unknown>) {
+      storedAccountCredentials.set(VERTEX_ACCOUNT_ID, {
+        payload: { kind: "application_default_credentials", fields },
+        credentialSchemaVersion: 1,
+      });
+    }
+
+    it("injects the service account JSON, project, location and JSON-encoded labels", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("api_key"));
+      storeServiceAccount({ labels: { team: "platform", env: "prod" } });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+        GOOGLE_VERTEX_CREDENTIALS_JSON: '{"type":"service_account"}',
+        GOOGLE_VERTEX_PROJECT: "demo-project",
+        GOOGLE_VERTEX_LOCATION: "us-east5",
+        GOOGLE_VERTEX_LABELS_JSON: '{"team":"platform","env":"prod"}',
+      });
+      expect(await h.resolver.getProviderAuthenticationError(VERTEX_MODEL)).toBeNull();
+    });
+
+    it("resolves the default service account when the snapshot has no google-vertex row", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES).filter(
+        (row) => row.provider !== "google-vertex"
+      );
+      storeServiceAccount();
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toMatchObject({
+        GOOGLE_VERTEX_CREDENTIALS_JSON: '{"type":"service_account"}',
+        GOOGLE_VERTEX_PROJECT: "demo-project",
+      });
+    });
+
+    it("always sets an explicit location, defaulting to global, and omits empty labels", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("api_key"));
+      storedProviderKeys.set("google-vertex", {
+        fields: { serviceAccountJson: "{}", project: "demo-project", labels: {} },
+      });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+        GOOGLE_VERTEX_CREDENTIALS_JSON: "{}",
+        GOOGLE_VERTEX_PROJECT: "demo-project",
+        GOOGLE_VERTEX_LOCATION: "global",
+      });
+    });
+
+    it("never lets scoped secrets define or shadow the Vertex names", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("api_key"));
+      h.db.globalSecretRows = await secretRows({
+        GOOGLE_VERTEX_CREDENTIALS_JSON: "scoped",
+        GOOGLE_VERTEX_PROJECT: "scoped",
+        GOOGLE_VERTEX_LOCATION: "scoped",
+        GOOGLE_VERTEX_LABELS_JSON: "scoped",
+        GOOGLE_VERTEX_ADC_MANAGED: "1",
+        KEEP: "1",
+      });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({ KEEP: "1" });
+      storeServiceAccount();
+      const env = await h.resolver.getUserEnvVars();
+      expect(env?.GOOGLE_VERTEX_PROJECT).toBe("demo-project");
+      expect(env?.GOOGLE_VERTEX_ADC_MANAGED).toBeUndefined();
+    });
+
+    it("reports an auth error for a Vertex model without a service account", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("api_key"));
+      expect(await h.resolver.getProviderAuthenticationError(VERTEX_MODEL)).toContain(
+        "Google Vertex AI"
+      );
+    });
+
+    it("keyless: injects only project, location and labels, plus the managed marker", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("provider_account"));
+      h.db.accountRow = accountRow("active", { provider: "google-vertex" });
+      storeKeylessAccount({ project: "adc-project", labels: { team: "platform" } });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+        GOOGLE_VERTEX_PROJECT: "adc-project",
+        GOOGLE_VERTEX_LOCATION: "global",
+        GOOGLE_VERTEX_LABELS_JSON: '{"team":"platform"}',
+        GOOGLE_VERTEX_ADC_MANAGED: "1",
+      });
+      expect(await h.resolver.getProviderAuthenticationError(VERTEX_MODEL)).toBeNull();
+    });
+
+    it("keyless: never injects a stored service account or sets GOOGLE_APPLICATION_CREDENTIALS", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("provider_account"));
+      h.db.accountRow = accountRow("active", { provider: "google-vertex" });
+      storeKeylessAccount({ project: "adc-project", location: "europe-west4" });
+      storeServiceAccount({ project: "sa-project" });
+
+      const env = await h.resolver.getUserEnvVars();
+      expect(env).toEqual({
+        GOOGLE_VERTEX_PROJECT: "adc-project",
+        GOOGLE_VERTEX_LOCATION: "europe-west4",
+        GOOGLE_VERTEX_ADC_MANAGED: "1",
+      });
+      expect(env).not.toHaveProperty("GOOGLE_VERTEX_CREDENTIALS_JSON");
+      expect(env).not.toHaveProperty("GOOGLE_APPLICATION_CREDENTIALS");
+    });
+
+    it("a session pinned to the service account ignores a configured keyless account", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("api_key"));
+      storeKeylessAccount({ project: "adc-project" });
+      storeServiceAccount({ project: "sa-project" });
+
+      const env = await h.resolver.getUserEnvVars();
+      expect(env?.GOOGLE_VERTEX_PROJECT).toBe("sa-project");
+      expect(env?.GOOGLE_VERTEX_CREDENTIALS_JSON).toBe('{"type":"service_account"}');
+      expect(env).not.toHaveProperty("GOOGLE_VERTEX_ADC_MANAGED");
+    });
+
+    it("keyless: an unreadable configuration leaves the provider unauthenticated", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("provider_account"));
+      h.db.accountRow = accountRow("active", { provider: "google-vertex" });
+      storedAccountCredentials.set(VERTEX_ACCOUNT_ID, {
+        payload: { kind: "nonsense" },
+        credentialSchemaVersion: 1,
+      });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toBeUndefined();
+      expect(await h.resolver.getProviderAuthenticationError(VERTEX_MODEL)).toContain(
+        "Google Vertex AI"
+      );
+      expect(h.logs.some((entry) => entry.msg === "provider_account.config_unreadable")).toBe(true);
+    });
+
+    it("keyless: a disabled account fails the pre-spawn check in keyless words", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(vertexModes("provider_account"));
+      h.db.accountRow = accountRow("disabled", { provider: "google-vertex" });
+      expect(await h.resolver.getProviderAuthenticationError(VERTEX_MODEL)).toContain(
+        "Google Vertex AI keyless access"
+      );
+    });
+  });
+  describe("amazon-bedrock credentials", () => {
+    const BEDROCK_ACCOUNT_ID = "1".repeat(32);
+    const BEDROCK_MODEL = "amazon-bedrock/global.amazon.nova-2-lite-v1:0";
+
+    function bedrockModes(mode: ProviderAuthMode) {
+      return { ...API_KEY_MODES, "amazon-bedrock": mode } as const;
+    }
+
+    function storeKey(fields: Record<string, string> = {}) {
+      storedProviderKeys.set("amazon-bedrock", {
+        fields: { apiKey: "ABSKsecret", region: "eu-west-1", ...fields },
+      });
+    }
+
+    function storeKeylessAccount(fields: Record<string, unknown>) {
+      storedAccountCredentials.set(BEDROCK_ACCOUNT_ID, {
+        payload: { kind: "aws_default_credentials", fields },
+        credentialSchemaVersion: 1,
+      });
+    }
+
+    it("api key: injects the bearer key and the app-owned region, no generic AWS names", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("api_key"));
+      storeKey();
+
+      const env = await h.resolver.getUserEnvVars();
+      expect(env).toEqual({
+        AWS_BEARER_TOKEN_BEDROCK: "ABSKsecret",
+        AWS_BEDROCK_REGION: "eu-west-1",
+      });
+      expect(await h.resolver.getProviderAuthenticationError(BEDROCK_MODEL)).toBeNull();
+    });
+
+    it("api key: defaults the region, and resolves the default key with no snapshot row", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(API_KEY_MODES).filter(
+        (row) => row.provider !== "amazon-bedrock"
+      );
+      storedProviderKeys.set("amazon-bedrock", { fields: { apiKey: "ABSKsecret" } });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+        AWS_BEARER_TOKEN_BEDROCK: "ABSKsecret",
+        AWS_BEDROCK_REGION: "us-east-1",
+      });
+    });
+
+    it("never lets scoped secrets define the Bedrock names, but keeps generic AWS names", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("api_key"));
+      h.db.globalSecretRows = await secretRows({
+        AWS_BEARER_TOKEN_BEDROCK: "scoped",
+        AWS_BEDROCK_REGION: "scoped",
+        AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED: "1",
+        AWS_REGION: "mine",
+        AWS_ACCESS_KEY_ID: "mine",
+      });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toEqual({
+        AWS_REGION: "mine",
+        AWS_ACCESS_KEY_ID: "mine",
+      });
+    });
+
+    it("reports an auth error for a Bedrock model without a key", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("api_key"));
+      expect(await h.resolver.getProviderAuthenticationError(BEDROCK_MODEL)).toContain(
+        "Amazon Bedrock"
+      );
+    });
+
+    it("keyless: injects only the region plus the managed marker, never a key", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("provider_account"));
+      h.db.accountRow = accountRow("active", { provider: "amazon-bedrock" });
+      storeKeylessAccount({ region: "us-west-2" });
+      storeKey();
+
+      const env = await h.resolver.getUserEnvVars();
+      expect(env).toEqual({
+        AWS_BEDROCK_REGION: "us-west-2",
+        AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED: "1",
+      });
+      expect(env).not.toHaveProperty("AWS_BEARER_TOKEN_BEDROCK");
+      expect(
+        Object.keys(env ?? {}).filter((name) =>
+          /^AWS_(ACCESS|SECRET|SESSION|PROFILE|ROLE|WEB|REGION)/.test(name)
+        )
+      ).toEqual([]);
+      expect(await h.resolver.getProviderAuthenticationError(BEDROCK_MODEL)).toBeNull();
+    });
+
+    it("keyless: a stored configuration without a region is unreadable", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("provider_account"));
+      h.db.accountRow = accountRow("active", { provider: "amazon-bedrock" });
+      storeKeylessAccount({});
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toBeUndefined();
+    });
+
+    it("a session pinned to the key ignores a configured keyless account", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("api_key"));
+      storeKeylessAccount({ region: "us-west-2" });
+      storeKey();
+
+      const env = await h.resolver.getUserEnvVars();
+      expect(env?.AWS_BEDROCK_REGION).toBe("eu-west-1");
+      expect(env?.AWS_BEARER_TOKEN_BEDROCK).toBe("ABSKsecret");
+      expect(env).not.toHaveProperty("AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED");
+    });
+
+    it("keyless: an unreadable configuration leaves the provider unauthenticated", async () => {
+      const h = makeHarness();
+      h.db.providerAuthRows = providerAuthRows(bedrockModes("provider_account"));
+      h.db.accountRow = accountRow("active", { provider: "amazon-bedrock" });
+      storedAccountCredentials.set(BEDROCK_ACCOUNT_ID, {
+        payload: { kind: "nonsense" },
+        credentialSchemaVersion: 1,
+      });
+
+      await expect(h.resolver.getUserEnvVars()).resolves.toBeUndefined();
+      expect(await h.resolver.getProviderAuthenticationError(BEDROCK_MODEL)).toContain(
+        "Amazon Bedrock"
+      );
     });
   });
 });

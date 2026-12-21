@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { processSlackCompletion, shouldDeclineReply } from "./delivery";
 import { extractAgentResponse } from "./extractor";
@@ -47,11 +48,9 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     DEPLOYMENT_NAME: "test",
     CONTROL_PLANE_URL: "https://control-plane.test",
     WEB_APP_URL: "https://app.test",
-    DEFAULT_MODEL: "anthropic/claude-haiku-4-5",
-    CLASSIFICATION_MODEL: "anthropic/claude-haiku-4-5",
+    DEFAULT_MODEL: TEST_MODELS.default,
     SLACK_BOT_TOKEN: "xoxb-test",
     SLACK_SIGNING_SECRET: "signing-secret",
-    ANTHROPIC_API_KEY: "test-key",
     SERVICE_AUTH_SECRET: "internal-secret",
     LOG_LEVEL: "error",
     ...overrides,
@@ -69,7 +68,7 @@ function job(overrides: Partial<SlackCompletionJob> = {}): SlackCompletionJob {
     channel: "C123",
     threadTs: "111.222",
     reactionMessageTs: "111.222",
-    context: { repoFullName: "acme/app", model: "anthropic/claude-haiku-4-5" },
+    context: { repoFullName: "acme/app", model: TEST_MODELS.default },
     traceId: "trace-1",
     ...overrides,
   };

@@ -52,8 +52,6 @@ export interface SessionInternalRouteHandlers {
   mcpClose: SessionInternalRouteHandler;
   verifySandboxToken: SessionInternalRouteHandler;
   sandboxBootstrap: SessionInternalRouteHandler;
-  openaiTokenRefresh: SessionInternalRouteHandler;
-  xaiTokenRefresh: SessionInternalRouteHandler;
   scmCredentials: SessionInternalRouteHandler;
   tunnelUrls: SessionInternalRouteHandler;
   spawnContext: SessionInternalRouteHandler;
@@ -136,16 +134,6 @@ export function createSessionInternalRoutes(
       method: "POST",
       path: SessionInternalPaths.sandboxBootstrap,
       handler: handlers.sandboxBootstrap,
-    },
-    {
-      method: "POST",
-      path: SessionInternalPaths.openaiTokenRefresh,
-      handler: handlers.openaiTokenRefresh,
-    },
-    {
-      method: "POST",
-      path: SessionInternalPaths.xaiTokenRefresh,
-      handler: handlers.xaiTokenRefresh,
     },
     {
       method: "POST",

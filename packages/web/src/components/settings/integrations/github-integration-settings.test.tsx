@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 /// <reference types="@testing-library/jest-dom" />
 
+import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
+import { GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS } from "@open-inspect/shared";
+import type { ModelProviderAccount } from "@open-inspect/shared/types/provider-accounts";
+import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import type { EnrichedRepository } from "@open-inspect/shared/types/repository-catalog";
 import {
   GITHUB_AUTOFIX_DEFAULTS,
@@ -39,22 +43,41 @@ vi.mock("swr", () => ({
   mutate: mutateMock,
 }));
 
+const { enabledModelOptions } = vi.hoisted(() => ({
+  enabledModelOptions: [
+    {
+      category: "Anthropic",
+      models: [{ id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5" }],
+    },
+    {
+      category: "OpenAI",
+      models: [
+        { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol" },
+        { id: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra" },
+      ],
+    },
+  ],
+}));
+
+const { modelState } = vi.hoisted(() => ({
+  modelState: {
+    providerConnections: undefined as ProviderConnection[] | undefined,
+    accounts: [] as ModelProviderAccount[],
+  },
+}));
+
 vi.mock("@/hooks/use-enabled-models", () => ({
   useEnabledModels: () => ({
-    enabledModelOptions: [
-      {
-        category: "Anthropic",
-        models: [{ id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5" }],
-      },
-      {
-        category: "OpenAI",
-        models: [
-          { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol" },
-          { id: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra" },
-        ],
-      },
-    ],
+    enabledModelOptions,
+    providerConnections: modelState.providerConnections,
   }),
+}));
+
+vi.mock("@/hooks/use-provider-accounts", () => ({
+  useProviderAccounts: () => ({ accounts: modelState.accounts, defaults: [], loading: false }),
+}));
+vi.mock("@/hooks/use-model-providers", () => ({
+  useModelProviders: () => ({ providers: [], loading: false }),
 }));
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({
@@ -64,6 +87,16 @@ const { toastSuccess, toastError } = vi.hoisted(() => ({
 
 vi.mock("sonner", () => ({
   toast: { success: toastSuccess, error: toastError },
+}));
+
+// The check reads the App on load; its own tests cover that, and it would count as a fetch here.
+vi.mock("./github-app-configuration-check", () => ({
+  GitHubAppConfigurationCheck: ({ repositoryStatus }: { repositoryStatus?: ReactNode }) => (
+    <>
+      {repositoryStatus}
+      <button type="button">Check App configuration</button>
+    </>
+  ),
 }));
 
 const fetchMock = vi.fn();
@@ -143,6 +176,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   search = "";
+  modelState.providerConnections = undefined;
+  modelState.accounts = [];
   fetchMock.mockReset();
   toastSuccess.mockReset();
   toastError.mockReset();
@@ -272,6 +307,18 @@ describe("GitHubIntegrationSettings", () => {
     expect(screen.getByRole("heading", { name: "Connection", level: 3 })).toBeInTheDocument();
   });
 
+  it("offers the GitHub App configuration check under the Connection heading", () => {
+    setupSWR({ global: null });
+
+    render(<GitHubIntegrationSettings />);
+
+    expect(screen.queryByRole("heading", { name: "App configuration" })).not.toBeInTheDocument();
+    const connection = screen.getByRole("heading", { name: "Connection", level: 3 }).parentElement!;
+    expect(
+      within(connection).getByRole("button", { name: "Check App configuration" })
+    ).toBeEnabled();
+  });
+
   it("saves the selected repository allowlist", async () => {
     const user = userEvent.setup();
     setupSWR({ global: null, availableRepos: [repo("Group/Subgroup/Repository")] });
@@ -292,6 +339,58 @@ describe("GitHubIntegrationSettings", () => {
             defaults: { autoReviewOnOpen: true },
             enabledRepos: ["group/subgroup/repository"],
           },
+        }),
+      })
+    );
+  });
+
+  it("saves additional trigger users on top of write access", async () => {
+    const user = userEvent.setup();
+    setupSWR({ global: { defaults: { autoReviewOnOpen: true } } });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    expect(screen.getByRole("radio", { name: /All users with write access/ })).toBeChecked();
+    await user.type(
+      screen.getByRole("textbox", { name: "Additional trigger user" }),
+      // `[[` types a literal "[" (a single "[" starts a key descriptor).
+      "My-App[[bot]{Enter}"
+    );
+    expect(screen.getByText("my-app[bot]")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/integration-settings/github",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({
+          settings: {
+            defaults: { autoReviewOnOpen: true, additionalTriggerUsers: ["my-app[bot]"] },
+          },
+        }),
+      })
+    );
+  });
+
+  it("does not save additional trigger users with an explicit allowlist", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      global: { defaults: { autoReviewOnOpen: true, additionalTriggerUsers: ["my-app[bot]"] } },
+    });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    await user.click(screen.getByRole("radio", { name: /Only specific users/ }));
+    await user.type(screen.getByRole("textbox", { name: "Allowed trigger user" }), "alice{Enter}");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/integration-settings/github",
+      expect.objectContaining({
+        body: JSON.stringify({
+          settings: { defaults: { autoReviewOnOpen: true, allowedTriggerUsers: ["alice"] } },
         }),
       })
     );
@@ -377,6 +476,51 @@ describe("GitHubIntegrationSettings", () => {
     );
   });
 
+  it("explains which exact login to enter for known review bots", () => {
+    setupSWR({ global: { defaults: { autoReviewOnOpen: true } } });
+
+    render(<GitHubIntegrationSettings />);
+
+    expect(screen.getByText(/including the/i)).toHaveTextContent(/\[bot\] suffix/);
+    expect(screen.getByText(/matching ignores case/i)).toBeInTheDocument();
+    for (const bot of GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS) {
+      expect(screen.getByText(bot.login)).toBeInTheDocument();
+    }
+    expect(screen.getByText("copilot-pull-request-reviewer[bot]")).toBeInTheDocument();
+    expect(
+      screen.getByText("gh api repos/OWNER/REPO/pulls/N/reviews --jq '.[].user.login'")
+    ).toBeInTheDocument();
+  });
+
+  it("adds a suggested review bot login once and persists it", async () => {
+    const user = userEvent.setup();
+    setupSWR({ global: { defaults: { autoReviewOnOpen: true } } });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    const input = screen.getByRole("textbox", { name: "Exact third-party review bots" });
+    fireEvent.change(input, { target: { value: "renovate[bot]" } });
+    const copilot = screen.getByRole("button", {
+      name: "Add GitHub Copilot code review (copilot-pull-request-reviewer[bot])",
+    });
+    await user.click(copilot);
+
+    expect(input).toHaveValue("renovate[bot], copilot-pull-request-reviewer[bot]");
+    expect(copilot).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/integration-settings/github",
+      expect.objectContaining({
+        body: expect.stringContaining(
+          '"allowedReviewBots":["renovate[bot]","copilot-pull-request-reviewer[bot]"]'
+        ),
+      })
+    );
+  });
+
   it("persists an explicit unlimited Autofix attempt policy", async () => {
     const user = userEvent.setup();
     setupSWR({ global: { defaults: { autoReviewOnOpen: true } } });
@@ -445,6 +589,158 @@ describe("GitHubIntegrationSettings", () => {
         }),
       })
     );
+  });
+
+  it("keeps a saved default model whose provider is not connected and says so", async () => {
+    const user = userEvent.setup();
+    modelState.providerConnections = [{ id: "openai", apiKey: true, subscription: false }];
+    setupSWR({
+      global: { defaults: { autoReviewOnOpen: true, model: "anthropic/claude-sonnet-5-5" } },
+    });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    const picker = screen.getByRole("combobox", { name: "Default model" });
+    expect(picker).toHaveTextContent("(Anthropic not connected)");
+    expect(screen.getByText(/Anthropic not connected: .* needs it\./)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Settings › Model Providers" })[0]).toHaveAttribute(
+      "href",
+      "/settings?tab=model-providers"
+    );
+
+    await user.click(picker);
+    expect(screen.queryByRole("option", { name: "Claude Sonnet 5.5" })).toBeNull();
+    expect(screen.getByRole("option", { name: /Anthropic not connected/ })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(screen.getByRole("option", { name: "GPT-6.2 Sol" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("switch", { name: /auto-review new prs/i }));
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.settings.defaults.model).toBe("anthropic/claude-sonnet-5-5");
+  });
+
+  it("Claude subscription only: OpenCode hides Anthropic models, the Claude harness shows them", async () => {
+    const user = userEvent.setup();
+    modelState.providerConnections = [{ id: "anthropic", apiKey: false, subscription: true }];
+    setupSWR({
+      global: { defaults: { autoReviewOnOpen: true, model: "anthropic/claude-sonnet-5-5" } },
+    });
+
+    render(<GitHubIntegrationSettings />);
+
+    // OpenCode reaches Anthropic only by API key: the saved model is kept but flagged.
+    const picker = screen.getByRole("combobox", { name: "Default model" });
+    expect(picker).toHaveTextContent("(Anthropic API key needed)");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /OpenCode cannot use the connected Anthropic subscription: .* needs an API key for Anthropic/
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "OpenCode cannot use the connected Anthropic subscription: it needs an API key."
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Agent harness" }));
+    await user.click(await screen.findByRole("option", { name: "Claude Agent" }));
+
+    expect(screen.queryByText(/cannot use the connected Anthropic subscription/)).toBeNull();
+    await user.click(screen.getByRole("combobox", { name: "Default model" }));
+    expect(await screen.findByRole("option", { name: "Claude Sonnet 5.5" })).toBeInTheDocument();
+  });
+
+  it("says to enable a model, not connect a provider, when the harness runs no enabled model", () => {
+    modelState.providerConnections = [{ id: "openai", apiKey: true, subscription: false }];
+    setupSWR({
+      global: {
+        defaults: {
+          autoReviewOnOpen: true,
+          harness: "claude",
+          model: "anthropic/claude-sonnet-5-5",
+        },
+      },
+    });
+    enabledModelOptions.splice(0, 1);
+    try {
+      render(<GitHubIntegrationSettings />);
+      expect(screen.getByText(/No enabled models can run on Claude Agent\./)).toBeInTheDocument();
+      expect(screen.queryByText(/has a connected provider/)).toBeNull();
+    } finally {
+      enabledModelOptions.unshift({
+        category: "Anthropic",
+        models: [{ id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5" }],
+      });
+    }
+  });
+
+  it("drops a pin the new global harness does not run when saving", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      global: {
+        defaults: {
+          autoReviewOnOpen: true,
+          model: "anthropic/claude-sonnet-5-5",
+          providerSelections: {
+            openai: { mode: "provider_account", accountId: "a".repeat(32) },
+            anthropic: { mode: "api_key" },
+          },
+        },
+      },
+    });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    await user.click(screen.getByRole("combobox", { name: "Agent harness" }));
+    await user.click(await screen.findByRole("option", { name: "Claude Agent" }));
+    // Claude Agent does not run OpenAI: its pin has no picker, and is not saved.
+    expect(screen.queryByRole("combobox", { name: "OpenAI authentication" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.settings.defaults.harness).toBe("claude");
+    expect(body.settings.defaults.providerSelections).toEqual({ anthropic: { mode: "api_key" } });
+  });
+
+  it("saves a global provider authentication pin", async () => {
+    const user = userEvent.setup();
+    modelState.accounts = [
+      {
+        id: "a".repeat(32),
+        provider: "openai",
+        displayName: "Team ChatGPT",
+        externalAccountId: null,
+        status: "active",
+        createdBy: null,
+        updatedBy: null,
+        lastVerifiedAt: null,
+        lastUsedAt: null,
+        createdAt: 1,
+        updatedAt: 1,
+        archivedAt: null,
+      },
+    ];
+    setupSWR({
+      global: {
+        defaults: { autoReviewOnOpen: true, harness: "codex", model: "openai/gpt-6.2-astra" },
+      },
+    });
+    fetchMock.mockResolvedValue(okJson({}));
+
+    render(<GitHubIntegrationSettings />);
+
+    // Codex runs only OpenAI models, so only OpenAI authentication is offered.
+    expect(screen.queryByRole("combobox", { name: "Anthropic authentication" })).toBeNull();
+    await user.click(screen.getByRole("combobox", { name: "OpenAI authentication" }));
+    await user.click(await screen.findByRole("option", { name: "Team ChatGPT" }));
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.settings.defaults.providerSelections).toEqual({
+      openai: { mode: "provider_account", accountId: "a".repeat(32) },
+    });
   });
 
   it("clears global model defaults without resetting unrelated settings", async () => {
@@ -736,6 +1032,70 @@ describe("GitHubIntegrationSettings", () => {
       })
     );
   }, 20000);
+
+  it.each([
+    { stored: undefined, expected: "Use global default" },
+    { stored: {}, expected: "Override for this repo" },
+  ])("loads repo authentication mode from stored selections %j", ({ stored, expected }) => {
+    setupSWR({
+      global: { defaults: { autoReviewOnOpen: true } },
+      repos: [{ repo: "acme/web", settings: { providerSelections: stored } }],
+      availableRepos: [repo("acme/web")],
+    });
+    render(<GitHubIntegrationSettings />);
+    const row = repoOverrideRow("acme/web");
+    expect(within(row).getByRole("combobox", { name: "Authentication" })).toHaveTextContent(
+      expected
+    );
+  });
+
+  it("sends repo selections only when overriding, including an empty override", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      global: { defaults: { autoReviewOnOpen: true } },
+      repos: [{ repo: "acme/web", settings: {} }],
+      availableRepos: [repo("acme/web")],
+    });
+    fetchMock.mockResolvedValue(okJson({}));
+    render(<GitHubIntegrationSettings />);
+    const row = repoOverrideRow("acme/web");
+
+    await user.click(within(row).getByRole("combobox", { name: "Authentication" }));
+    await user.click(await screen.findByRole("option", { name: "Override for this repo" }));
+    await user.click(within(row).getByRole("button", { name: /^save$/i }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).settings).toEqual({
+      providerSelections: {},
+    });
+
+    await user.click(within(row).getByRole("combobox", { name: "Authentication" }));
+    await user.click(await screen.findByRole("option", { name: "Use global default" }));
+    await user.click(within(row).getByRole("button", { name: /^save$/i }));
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string).settings).toEqual({});
+  });
+
+  it("drops a repo pin for a provider the effective harness does not run", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      global: { defaults: { autoReviewOnOpen: true, harness: "claude" } },
+      repos: [
+        {
+          repo: "acme/web",
+          settings: {
+            providerSelections: { openai: { mode: "api_key" }, anthropic: { mode: "api_key" } },
+          },
+        },
+      ],
+      availableRepos: [repo("acme/web")],
+    });
+    fetchMock.mockResolvedValue(okJson({}));
+    render(<GitHubIntegrationSettings />);
+    const row = repoOverrideRow("acme/web");
+    await selectAutoReviewMode(row, /override for this repo/i);
+    await user.click(within(row).getByRole("button", { name: /^save$/i }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).settings).toMatchObject({
+      providerSelections: { anthropic: { mode: "api_key" } },
+    });
+  });
 
   it("filters the repo model picker by the inherited global harness", async () => {
     const user = userEvent.setup();

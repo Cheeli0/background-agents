@@ -9,10 +9,11 @@
   "scripts": {
     "sandbox:images": "python3 packages/sandbox-images/cli.py",
     "sandbox:cleanup-base-snapshots": "npm run --silent build:base-snapshot-cleanup && node dist/cleanup-base-snapshots.mjs",
-    "lint": "eslint .",
+    "models:diff": "node scripts/models-dev-diff.mjs",
+    "lint": "oxlint .",
     "lint:complexity": "node scripts/lint-complexity.mjs",
     "lint:sql-portability": "node scripts/lint-sql-portability.mjs",
-    "lint:fix": "eslint . --fix",
+    "lint:fix": "oxlint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "npm run test --workspaces --if-present",
@@ -25,6 +26,7 @@
     "test:d1-fork-migrations": "node --test scripts/d1-fork-migration-chain.test.ts",
     "test:cf-logs-cli": "node --test scripts/cf-logs.test.ts",
     "test:terraform-workflow-contract": "node --test scripts/terraform-workflow-contract.test.mjs scripts/terraform-plan-comment.test.mjs",
+    "test:cloudflare-deploy": "node --test scripts/cloudflare-deploy/*.test.mjs",
     "test:base-snapshot-retention": "npm run --silent build:base-snapshot-cleanup && esbuild scripts/cleanup-base-snapshots.test.mjs --bundle --platform=node --format=esm --packages=external --outfile=dist/cleanup-base-snapshots.test.mjs && node --test dist/cleanup-base-snapshots.test.mjs",
     "test:node-version-workflow-contract": "node --test scripts/node-version-workflow-contract.test.mjs",
     "test:readme-translations": "node --test scripts/readme-translations.test.mjs",
@@ -41,24 +43,18 @@
     "build:base-snapshot-cleanup": "npm run --silent build -w @open-inspect/shared && tsc --noEmit -p scripts/tsconfig.base-snapshot-cleanup.json && esbuild scripts/cleanup-base-snapshots.mjs --bundle --platform=node --format=esm --packages=external --outfile=dist/cleanup-base-snapshots.mjs"
   },
   "devDependencies": {
-    "@eslint/js": "^9.18.0",
     "@types/node": "^24.0.0",
-    "@vitest/coverage-istanbul": "^5.1.0",
+    "@vitest/coverage-istanbul": "^5.1.1",
     "@vitest/coverage-v8": "^5.1.0",
     "esbuild": "^0.28.1",
-    "eslint": "^9.18.0",
-    "eslint-config-prettier": "^10.0.1",
-    "eslint-plugin-react": "^7.37.4",
-    "eslint-plugin-react-hooks": "^7.1.1",
-    "globals": "^15.14.0",
     "husky": "^9.1.7",
-    "knip": "^6.45.0",
-    "lint-staged": "^17.6.0",
-    "prettier": "^3.9.10",
-    "typescript": "^5.8.0",
-    "typescript-eslint": "^8.72.2",
+    "knip": "^6.53.0",
+    "lint-staged": "^17.7.0",
+    "oxlint": "^1.97.0",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.0",
-    "wrangler": "^4.160.0"
+    "wrangler": "^4.172.1"
   },
   "engines": {
     "node": ">=24.0.0"
@@ -69,11 +65,12 @@
     "sharp": "^0.35.5",
     "postcss-selector-parser": "^7.1.6",
     "glob": "^14.0.3",
-    "fflate": "^0.7.5"
+    "fflate": "^0.7.5",
+    "terser": "^5.51.3"
   },
   "lint-staged": {
     "*.{ts,tsx}": [
-      "eslint --fix",
+      "oxlint -c oxlint.config.ts --fix",
       "prettier --write"
     ],
     "*.{js,jsx,json,md,yaml,yml,css}": [

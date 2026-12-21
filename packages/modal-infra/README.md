@@ -36,9 +36,16 @@ This package provides the data plane for Open-Inspect:
 Base image definition with:
 - Debian slim + git, curl, build-essential
 - Node.js 24, pnpm, Bun
-- Python 3.12 with uv
+- Python 3.14 with uv
 - OpenCode CLI
 - agent-browser CLI + headless Chrome
+
+Every image build uses the builder version pinned as `IMAGE_BUILDER_VERSION` in
+`src/images/base.py`, not the Modal environment's default, which Modal can change on its own. The
+`modal` client in `pyproject.toml` must know that version: a test checks it, and Dependabot proposes
+`modal` upgrades as their own pull request. To move to a newer builder, upgrade `modal` first, raise
+the constant, and run the image build on staging before production. Setting
+`MODAL_IMAGE_BUILDER_VERSION` in the environment overrides the pin for a single run.
 
 ### Sandbox (`src/sandbox/`)
 
@@ -78,16 +85,11 @@ snapshot, terminate, and delete provider operations.
 
 1. Install Modal CLI: `pip install modal`
 2. Authenticate: `modal setup`
-3. Create the required `llm-api-keys` and `internal-api` secrets via Modal CLI (Terraform provisions
-   them when using the full deployment guide). Do not create a `github-app` secret for sandbox Git
+3. Create the required `internal-api` secret via Modal CLI (Terraform provisions it when using the
+   full deployment guide). Do not create a `github-app` secret for sandbox Git
    authentication:
 
 ```bash
-# Fleet-wide LLM API keys. No key is required — pass an empty value to have
-# sandboxes take their model credentials from the control plane's secret store
-# instead. The secret itself must exist; Modal cannot hold one with no keys.
-modal secret create llm-api-keys ANTHROPIC_API_KEY="sk-ant-..."
-
 # Internal API secret (for control plane authentication)
 MODAL_API_SECRET="$(openssl rand -hex 32)"
 modal secret create internal-api \
@@ -191,7 +193,6 @@ Set via Modal secrets:
 
 | Variable | Secret | Description |
 |----------|--------|-------------|
-| `ANTHROPIC_API_KEY` | `llm-api-keys` | Anthropic API key for Claude; may be empty when sessions use other providers |
 | `MODAL_API_SECRET` | `internal-api` | Shared secret for control plane auth |
 | `ALLOWED_CONTROL_PLANE_HOSTS` | `internal-api` | Comma-separated allowed hostnames for URL validation |
 

@@ -38,6 +38,7 @@ import { GET as getImageBuilds } from "./image-builds/route";
 import { POST as triggerRepoImage } from "./image-builds/repo/[owner]/[name]/trigger/route";
 import { PUT as toggleRepoImage } from "./image-builds/repo/[owner]/[name]/toggle/route";
 import { GET as listIntegrationRepos } from "./integration-settings/[id]/repos/route";
+import { POST as checkGitHubAppConfiguration } from "./integrations/github/app-configuration/check/route";
 import { GET as listSlackChannels } from "./integrations/slack/channels/route";
 import { GET as listMcpServers, POST as createMcpServer } from "./mcp-servers/route";
 import {
@@ -211,6 +212,11 @@ const routes: RouteCase[] = [
     method: "GET",
     path: "/integration-settings/slack/repos",
     call: (request) => listIntegrationRepos(request, { params: Promise.resolve({ id: "slack" }) }),
+  },
+  {
+    method: "POST",
+    path: "/integrations/github/app-configuration/check",
+    call: (request) => checkGitHubAppConfiguration(request, { params: Promise.resolve({}) }),
   },
   {
     method: "GET",

@@ -193,9 +193,11 @@ send the request again and name the repository, environment, or that no reposito
 
 ### Routing rules
 
-Administrators can map keywords to repositories so common requests route instantly, without
-Open-Inspect having to guess. Configure them in the web app under **Settings → Integrations → Slack
-→ Routing rules**: each rule pairs a keyword with a target repository.
+Administrators can map keywords to repositories, environments, or **No repository** so common
+requests route instantly. Configure them under **Settings → Integrations → Slack → Routing rules**.
+Each rule pairs a keyword with a target. **No repository** starts an empty sandbox without cloning
+code. Use this target for tasks that do not need repository context. MCP servers for these sessions
+must be available to sessions without a repository.
 
 For example, with `frontend → acme/web-app` and `api → acme/backend`:
 
@@ -209,8 +211,8 @@ How matching works:
   there is no channel association.
 - **Rules beat channel association.** An explicit keyword always wins over the channel's default
   repository.
-- **Ambiguity asks, never guesses.** If one message matches keywords for two different repositories,
-  Open-Inspect shows the repository picker seeded with those candidates.
+- **Ambiguity asks, never guesses.** If a message matches rules for different targets, including
+  **No repository**, Open-Inspect shows the target picker with those candidates.
 - **Stale targets are ignored.** A rule whose repository is later removed from the deployment
   becomes inert until access is restored, rather than routing somewhere unexpected.
 
@@ -274,14 +276,13 @@ the bot cannot read the Slack settings, App Home may show OpenCode as the worksp
 fallback without changing the user's saved App Home harness. This does not permit a new launch: new
 session requests are refused until Slack settings are available.
 
-Slack sessions are unattended, so on Claude Agent they follow the default Claude account's
-**Automated authentication** policy and may use a connected Claude account. This applies when a user
-picks Claude Agent in App Home too, even if the workspace harness is OpenCode. Set **Automated
-authentication** to **No account (API key)** to keep Slack sessions on `ANTHROPIC_API_KEY`. The
-session also loads the repository's `CLAUDE.md` and `.claude/` settings and hooks, and code the
-agent runs inherits the Anthropic credential, so let Slack reach only repositories whose `.claude/`
-configuration you trust. A repository's first Claude Agent sessions can start without its prebuilt
-image if that image predates the Claude image floor. See
+Slack sessions are unattended, so on Claude Agent they use the provider's **Default** connection and
+may use a connected Claude account. This applies when a user picks Claude Agent in App Home too,
+even if the workspace harness is OpenCode. Make an Anthropic API key the default connection to keep
+Slack sessions on a key. The session also loads the repository's `CLAUDE.md` and `.claude/` settings
+and hooks, and code the agent runs inherits the Anthropic credential, so let Slack reach only
+repositories whose `.claude/` configuration you trust. A repository's first Claude Agent sessions
+can start without its prebuilt image if that image predates the Claude image floor. See
 [Claude Agent](../CLAUDE_AGENT.md#slack-sessions).
 
 ---
@@ -369,6 +370,21 @@ When a request is accepted, Open-Inspect posts a working reply in the Slack thre
 Session** button once the web session exists.
 
 The web session is the best place to watch live output, inspect files, or take over.
+
+### While the agent works
+
+Each thread is a Slack agent session. It appears in the user's sessions list, titled with the first
+line of the request. While a turn runs, Slack shows its working indicator with a stop button.
+Clicking stop stops the session as the person who clicked, so they need permission to stop it;
+anyone who doesn't gets a private notice and the session keeps running.
+
+Once the agent starts using tools, a progress message in the thread lists what it is doing as a
+checklist ("Exploring the code", "Editing files", "Running commands"), updated about every three
+seconds. When the turn ends, the checklist shows whether it finished, failed, or was stopped. A turn
+that answers without using tools posts no progress message.
+
+The stop button needs the `agent_session_stopped` bot event. Existing installs must add it under
+**Event Subscriptions** and save, or Slack shows the working indicator without a stop button.
 
 When the agent finishes, Slack receives a completion reply with:
 

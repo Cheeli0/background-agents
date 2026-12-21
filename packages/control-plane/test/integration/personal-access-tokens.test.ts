@@ -96,7 +96,8 @@ describe("issuing personal access tokens", () => {
     expect(list.status).toBe(200);
     expect(list.headers.get("Cache-Control")).toBe("private, no-store");
     const { token: _secret, ...listed } = created;
-    await expect(list.json()).resolves.toEqual({ tokens: [listed] });
+    // A token made here was issued to no app.
+    await expect(list.json()).resolves.toEqual({ tokens: [{ ...listed, oauthClientId: null }] });
 
     const stored = await env.DB.prepare(
       "SELECT token_hash FROM personal_access_tokens WHERE id = ?"
@@ -178,6 +179,23 @@ describe("issuing personal access tokens", () => {
     const { results } = await env.DB.prepare("SELECT id FROM personal_access_tokens").all();
     expect(results).toEqual([]);
   });
+
+  it.each(["sessions.collaborate", "sessions.lifecycle"])(
+    "refuses to grant %s without sessions.read, which every session's admission needs",
+    async (permission) => {
+      const response = await issue(OWNER, {
+        name: "laptop",
+        permissions: [permission],
+        expiresInDays: 30,
+      });
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        code: "permission_prerequisite_missing",
+        permission,
+        requires: "sessions.read",
+      });
+    }
+  );
 
   it.each([
     ["without an expiry", { name: "laptop", permissions: ["sessions.read"] }],
@@ -287,7 +305,7 @@ describe("authenticating with a personal access token", () => {
 
   it("is refused where the route does not accept tokens, and the refusal names the token", async () => {
     const created = await issued(MEMBER);
-    const response = await withToken("/repos", created.token);
+    const response = await withToken("/repos/acme/widgets/branches", created.token);
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({
       code: "personal_access_token_not_accepted",

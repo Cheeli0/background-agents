@@ -11,7 +11,11 @@ const context = { params: Promise.resolve({ id: "auto-1" }) };
 function request(body?: BodyInit, headers: HeadersInit = {}): NextRequest {
   return new NextRequest("http://localhost/api/automations/auto-1/regenerate-key", {
     method: "POST",
-    headers: { Cookie: "openinspect.session_token=test-session", ...headers },
+    headers: {
+      Cookie: "openinspect.session_token=test-session",
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
     body,
     duplex: "half",
   });

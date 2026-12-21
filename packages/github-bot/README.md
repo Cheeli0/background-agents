@@ -12,9 +12,11 @@ For day-to-day usage, see the user-facing
 [GitHub integration guide](../../docs/integrations/GITHUB.md).
 
 The bot is a **webhook-to-session translator** — it verifies webhooks, posts an acknowledgment
-reaction, creates a session via the control plane, and sends a prompt. The agent in the sandbox
-handles all GitHub interaction (posting reviews, comments, pushing code) directly using the `gh`
-CLI.
+reaction, creates a session via the control plane, and sends a prompt. For a review request or
+auto-review it also writes a `pending` `open-inspect/review` commit status on the PR head, which the
+control plane replaces when the review prompt ends (see
+[Review Status](../../docs/integrations/GITHUB.md#review-status)). The agent in the sandbox handles
+all GitHub interaction (posting reviews, comments, pushing code) directly using the `gh` CLI.
 
 Webhook deliveries are deduplicated with Cloudflare KV using `X-GitHub-Delivery`, so GitHub retries
 and manual redeliveries do not create duplicate sessions.
@@ -56,17 +58,22 @@ Key design decisions:
   sandbox.
 - **No session reuse**: Every non-duplicate webhook delivery creates a fresh session. Delivery
   dedupe is handled separately in KV using `X-GitHub-Delivery`.
+- **Replacing an earlier review**: A new auto-review or review request becomes the PR's current
+  review, and the control plane attempts to cancel the previous review session. This is best effort:
+  the previous session may finish a turn already underway, or keep running if its cancel fails
+  (retried on the PR's next review). Mention sessions are independent: they neither cancel reviews
+  nor are cancelled by them.
 - **No PR context fetching**: The bot only uses metadata already in the webhook payload. The agent
   gathers additional context (diffs, prior comments, file contents) itself using `gh` CLI.
 
 ## Deployment
 
-The bot is deployed via Terraform as a standalone Cloudflare Worker alongside the existing workers.
+Terraform provisions the bot's Worker script, KV namespace and queues; the Cloudflare deploy
+(`scripts/cloudflare-deploy`) uploads its code and configuration as a standalone Cloudflare Worker
+alongside the existing workers.
 
-**Two-phase deployment** (same pattern as the Slack bot):
-
-1. Deploy with `enable_service_bindings = false` (creates the worker)
-2. Set `enable_service_bindings = true` and apply again (adds the `CONTROL_PLANE` binding)
+**First deploy** (same pattern as the Slack bot): deploy with `ENABLE_SERVICE_BINDINGS=false`, then
+set it to `true` and deploy again to add the `CONTROL_PLANE` binding.
 
 ### Environment Bindings
 
@@ -76,7 +83,8 @@ The bot is deployed via Terraform as a standalone Cloudflare Worker alongside th
 | `AUTOFIX_QUEUE`              | Queue                 | Durable handoff for pull request feedback eligible for Autofix                      |
 | `CONTROL_PLANE`              | Service binding       | Fetcher to the control plane worker                                                 |
 | `DEPLOYMENT_NAME`            | Plain text            | Deployment identifier for logging                                                   |
-| `DEFAULT_MODEL`              | Plain text            | Model ID for new sessions (e.g., `anthropic/claude-haiku-4-5`)                      |
+| `WEB_APP_URL`                | Plain text (optional) | Web app base URL that review statuses link to; unset writes no review status        |
+| `DEFAULT_MODEL`              | Plain text            | Model ID for new sessions (e.g., `anthropic/claude-haiku-5-5`)                      |
 | `GITHUB_BOT_USERNAME`        | Plain text            | Bot's GitHub login (e.g., `my-app[bot]`) for @mention detection and loop prevention |
 | `GITHUB_REVIEWER_USERNAME`   | Plain text (optional) | Reviewer App login (e.g., `my-reviewer[bot]`); unset uses the main App              |
 | `GITHUB_APP_ID`              | Secret                | GitHub App ID for JWT generation                                                    |
@@ -91,7 +99,8 @@ The bot is deployed via Terraform as a standalone Cloudflare Worker alongside th
 The GitHub bot uses the same repository permissions configured for the main GitHub App setup. In
 particular, it requires:
 
-**Permissions**: `Pull requests: Read & write`, `Issues: Read & write`
+**Permissions**: `Pull requests: Read & write`, `Issues: Read & write`, and optionally
+`Commit statuses: Read & write` for the review status
 
 The control plane does not need Issues permission to label session-created pull requests; the
 required `Pull requests: Read & write` permission authorizes those label operations. See the
@@ -103,15 +112,16 @@ permission list.
 
 **Webhook URL**: `https://open-inspect-github-bot-{suffix}.{account}.workers.dev/webhooks/github`
 
-**Webhook secret**: Must match `GITHUB_WEBHOOK_SECRET` in the Terraform configuration.
+**Webhook secret**: Must match the `GH_WEBHOOK_SECRET` deploy setting, which the deploy binds as
+`GITHUB_WEBHOOK_SECRET`.
 
 ### Optional Reviewer App
 
 GitHub refuses to let a PR author approve their own PR. To let the bot approve PRs opened by the
 main App, install a second App with only **Pull requests: Read & write** (plus GitHub's mandatory
-Metadata read permission), with webhooks disabled. Set `github_reviewer_username` and all three
-`github_reviewer_app_*` Terraform variables together, or leave all four empty. Use the reviewer's
-exact bot login, such as `my-reviewer[bot]`. See the
+Metadata read permission), with webhooks disabled. Set the `GH_REVIEWER_USERNAME` and all three
+`GH_REVIEWER_APP_*` deploy settings together, or leave all four empty. Use the reviewer's exact bot
+login, such as `my-reviewer[bot]`. See the
 [two-App setup](../../docs/integrations/GITHUB.md#optional-separate-reviewer-app).
 
 The control plane holds the reviewer's App credentials and brokers its installation token through
@@ -163,12 +173,18 @@ processing.
 
 1. Check `pull_request.draft` — skip draft PRs
 2. Apply the configured trigger-user gate — bot-created PRs are reviewed when the bot login is
-   explicitly listed in `allowedTriggerUsers`
+   explicitly listed in `allowedTriggerUsers`, or in `additionalTriggerUsers` when no allowlist is
+   set (the write-access check never admits a GitHub App)
 3. Post eyes reaction on the PR (fire-and-forget)
 4. Create session via control plane
-5. Send code review prompt (includes PR metadata + `gh` CLI instructions). Reviews of the bot's own
-   PRs use `COMMENT` unless a separate reviewer App submits the review, because GitHub does not
-   allow pull request authors to approve their own PRs.
+5. Record the session as the PR's current review (`POST /github/reviews/supersede`, actorless). The
+   control plane best-effort cancels the previous review session for the same PR and retries any
+   earlier cancel that failed. A failure here is logged and does not stop the review.
+6. Send code review prompt (includes PR metadata + `gh` CLI instructions). If the prompt is refused
+   because a newer review already displaced this session (`review_superseded` or
+   `SESSION_NOT_PROMPTABLE`), the handler skips. Reviews of the bot's own PRs use `COMMENT` unless a
+   separate reviewer App submits the review, because GitHub does not allow pull request authors to
+   approve their own PRs.
 
 **Review Requested (compatibility path):**
 
@@ -180,7 +196,8 @@ its re-request button names that App rather than the webhook App; both logins ar
    (case-insensitive) — return early if not
 2. Post eyes reaction on the PR (fire-and-forget)
 3. Create session via control plane
-4. Send code review prompt (includes PR metadata + `gh` CLI instructions). As with auto-review,
+4. Record the session as the PR's current review and cancel the previous one, as for auto-review
+5. Send code review prompt (includes PR metadata + `gh` CLI instructions). As with auto-review,
    reviews of the bot's own PRs use `COMMENT`.
 
 **Issue Comment:**
@@ -202,13 +219,14 @@ then opens the environment's full multi-repository workspace.
 
 The environment must still contain the trigger repository — the session has to check out the PR
 under review — and the sender must be authorized for the whole workspace: caller gating's semantics
-extend from the trigger repo to every environment repository. An `allowedTriggerUsers` allowlist
-vouches for the sender as it already does today; without one, the sender needs write permission on
-each repository in the environment, so an environment launch never widens what the sender can reach.
-The bot falls back to the plain repo-bound session (with a `target.*` warning log) when the metadata
-or environment lookup fails, the environment was deleted, it no longer contains the trigger repo, or
-the sender lacks permission on any of its repositories. Integration settings (model, enabled repos,
-instructions) always resolve from the trigger repository either way.
+extend from the trigger repo to every environment repository. An `allowedTriggerUsers` allowlist, or
+an `additionalTriggerUsers` entry without one, vouches for the sender as it already does today;
+otherwise, the sender needs write permission on each repository in the environment, so an
+environment launch never widens what the sender can reach. The bot falls back to the plain
+repo-bound session (with a `target.*` warning log) when the metadata or environment lookup fails,
+the environment was deleted, it no longer contains the trigger repo, or the sender lacks permission
+on any of its repositories. Integration settings (model, enabled repos, instructions) always resolve
+from the trigger repository either way.
 
 ## Authentication
 

@@ -31,7 +31,9 @@ export function GitHubAutofixFeedbackCard({
   onToggleSection: (key: string) => void;
 }) {
   const sourceUrl = getSafeExternalUrl(feedback.url);
-  const reviewBodyKey = `${messageId}:review-body`;
+  // A batched turn shows several feedback cards under one message id: key each by its feedback.
+  const sectionPrefix = `${messageId}:${feedback.url}`;
+  const reviewBodyKey = `${sectionPrefix}:review-body`;
 
   return (
     <div className="border border-border bg-card">
@@ -66,7 +68,7 @@ export function GitHubAutofixFeedbackCard({
       {feedback.kind === "review" && feedback.comments.length > 0 && (
         <ReviewThreads
           comments={feedback.comments}
-          messageId={messageId}
+          sectionPrefix={sectionPrefix}
           expandedSections={expandedSections}
           onToggleSection={onToggleSection}
         />
@@ -151,16 +153,17 @@ function ReviewBody({
 
 function ReviewThreads({
   comments,
-  messageId,
+  sectionPrefix,
   expandedSections,
   onToggleSection,
 }: {
   comments: ReviewFeedback["comments"];
-  messageId: string;
+  /** Unique to one feedback card, so its sections expand on their own. */
+  sectionPrefix: string;
   expandedSections: ReadonlySet<string>;
   onToggleSection: (key: string) => void;
 }) {
-  const commentListKey = `${messageId}:comment-list`;
+  const commentListKey = `${sectionPrefix}:comment-list`;
   const showAll = expandedSections.has(commentListKey);
   const visibleComments = showAll ? comments : comments.slice(0, INITIAL_REVIEW_COMMENTS);
 
@@ -175,8 +178,8 @@ function ReviewThreads({
           <ReviewThread
             key={comment.url}
             comment={comment}
-            expanded={expandedSections.has(`${messageId}:thread:${comment.url}`)}
-            onToggle={() => onToggleSection(`${messageId}:thread:${comment.url}`)}
+            expanded={expandedSections.has(`${sectionPrefix}:thread:${comment.url}`)}
+            onToggle={() => onToggleSection(`${sectionPrefix}:thread:${comment.url}`)}
           />
         ))}
       </div>

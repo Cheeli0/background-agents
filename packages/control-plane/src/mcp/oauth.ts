@@ -7,14 +7,35 @@ import {
   type McpGrantBinding,
 } from "../db/mcp-connections";
 import type { McpServerMetadata } from "@open-inspect/shared/types/integrations";
-import { mcpDestination, mcpDestinationInRegistrableDomain } from "./destination";
+import { mcpDestination, mcpDestinationInRegistrableDomain, sameUrl } from "./destination";
 import { McpError } from "./errors";
+import { createLogger } from "../logger";
+
+const log = createLogger("mcp:oauth");
+
+/**
+ * An MCP server URL can carry a secret in its query, and the metadata a server advertises is not
+ * ours to log in full, so log only where the URL points.
+ */
+function loggable(value: string): string {
+  try {
+    const url = new URL(value);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return "(invalid URL)";
+  }
+}
 
 export const MCP_CREDENTIAL_TIMEOUT_MS = 20_000;
 export const MCP_REFRESH_STALE_MS = 60_000;
 export const MCP_TOKEN_HEADROOM_MS = 30_000;
 export const MCP_OAUTH_TRANSACTION_TTL_MS = 10 * 60_000;
 export type McpFetch = (request: Request) => Promise<Response>;
+/** RFC 9728 protected-resource metadata, as far as this service uses it. */
+export const protectedResourceSchema = z.object({
+  resource: z.string(),
+  authorization_servers: z.array(z.string()),
+});
 const metadataSchema = z.object({
   issuer: z.string(),
   authorization_endpoint: z.string(),
@@ -29,9 +50,60 @@ const tokenSchema = z.object({
   expires_in: z.number().positive().finite().optional(),
 });
 
-async function boundedJson(response: Response): Promise<unknown> {
+/** The upstream OAuth request a failure belongs to, so a log line says which one failed. */
+export type McpOAuthStep =
+  | "protected_resource_metadata"
+  | "authorization_server_metadata"
+  | "client_registration"
+  | "token_request";
+
+/** Text from a server is logged without control characters, so it cannot forge a log line. */
+function printable(text: string): string {
+  return [...text].map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? " " : c)).join("");
+}
+
+/** Registration errors (RFC 7591) that mean the server refused this client, not that it is down. */
+const REGISTRATION_REJECTIONS = new Set(["invalid_redirect_uri", "invalid_client_metadata"]);
+
+/**
+ * The OAuth error a failed response names (RFC 6749 `error`, RFC 7591 for registration), so a log
+ * line says why the server refused. The code must look like one and the description is cut short;
+ * anything else in the body is dropped.
+ */
+async function oauthErrorDetail(
+  response: Response
+): Promise<{ error?: string; description?: string }> {
+  try {
+    const body: unknown = JSON.parse((await response.text()).slice(0, 4096));
+    if (typeof body !== "object" || body === null) return {};
+    const { error, error_description: description } = body as Record<string, unknown>;
+    return {
+      ...(typeof error === "string" && /^[a-z_]{1,64}$/.test(error) ? { error } : {}),
+      ...(typeof description === "string"
+        ? { description: printable(description).slice(0, 200) }
+        : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function boundedJson(response: Response, step: McpOAuthStep, url: string): Promise<unknown> {
   if (!response.ok) {
-    await response.body?.cancel();
+    const { error, description } = await oauthErrorDetail(response);
+    log.warn("MCP OAuth request failed", {
+      event: "mcp_oauth.upstream_failed",
+      step,
+      upstream_status: response.status,
+      upstream_endpoint: loggable(url),
+      ...(error ? { upstream_error: error } : {}),
+      ...(description ? { upstream_error_description: description } : {}),
+    });
+    // A server that refuses to register this client (for example, a redirect URI it does not
+    // allow) is a restriction on its side. Say so, rather than reporting it as unavailable.
+    if (step === "client_registration" && error && REGISTRATION_REJECTIONS.has(error)) {
+      throw new McpError("mcp_registration_rejected", 502);
+    }
     throw new McpError("mcp_reconnect_required");
   }
   const reader = response.body?.getReader();
@@ -60,6 +132,7 @@ async function boundedJson(response: Response): Promise<unknown> {
 }
 async function oauthRequest(
   fetcher: McpFetch,
+  step: McpOAuthStep,
   url: string,
   init: RequestInit = {}
 ): Promise<unknown> {
@@ -71,7 +144,9 @@ async function oauthRequest(
         redirect: "manual",
         signal: AbortSignal.timeout(MCP_CREDENTIAL_TIMEOUT_MS),
       })
-    )
+    ),
+    step,
+    url
   );
 }
 /**
@@ -80,7 +155,10 @@ async function oauthRequest(
  * A probe that returns a non-success response falls through to the next candidate; timeouts,
  * oversized bodies and other failures do not.
  */
-async function protectedResourceMetadata(fetcher: McpFetch, resource: URL): Promise<unknown> {
+export async function protectedResourceMetadata(
+  fetcher: McpFetch,
+  resource: URL
+): Promise<unknown> {
   const base = `${resource.origin}/.well-known/oauth-protected-resource`;
   const candidates =
     resource.pathname === "/"
@@ -88,7 +166,7 @@ async function protectedResourceMetadata(fetcher: McpFetch, resource: URL): Prom
       : [`${base}${resource.pathname}${resource.search}`, `${base}${resource.search}`];
   for (const [index, url] of candidates.entries()) {
     try {
-      return await oauthRequest(fetcher, url);
+      return await oauthRequest(fetcher, "protected_resource_metadata", url);
     } catch (error) {
       const retryable = error instanceof McpError && error.code === "mcp_reconnect_required";
       if (!retryable || index === candidates.length - 1) throw error;
@@ -102,7 +180,7 @@ async function exchange(
   form: URLSearchParams
 ): Promise<McpCredential> {
   const data = tokenSchema.parse(
-    await oauthRequest(fetcher, endpoint, {
+    await oauthRequest(fetcher, "token_request", endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: form.toString(),
@@ -152,25 +230,43 @@ export class McpOAuthService {
       return current;
     }
     const protectedMetadata = await protectedResourceMetadata(this.fetcher, resource);
-    const protectedProfile = z
-      .object({ resource: z.string(), authorization_servers: z.array(z.string()) })
-      .parse(protectedMetadata);
+    const protectedProfile = protectedResourceSchema.parse(protectedMetadata);
     if (
-      protectedProfile.resource !== server.oauth.resource ||
-      !protectedProfile.authorization_servers.includes(server.oauth.issuer)
-    )
+      !sameUrl(protectedProfile.resource, server.oauth.resource) ||
+      !protectedProfile.authorization_servers.some((advertised) =>
+        sameUrl(advertised, server.oauth!.issuer)
+      )
+    ) {
+      log.warn("MCP server metadata no longer matches its stored OAuth profile", {
+        event: "mcp_oauth.protected_resource_mismatch",
+        server_id: server.id,
+        pinned_issuer: loggable(server.oauth.issuer),
+        pinned_resource: loggable(server.oauth.resource),
+        advertised_resource: loggable(protectedProfile.resource),
+        advertised_authorization_servers: protectedProfile.authorization_servers.map(loggable),
+      });
       throw new McpError("mcp_denied");
+    }
     const metadata = metadataSchema.parse(
       await oauthRequest(
         this.fetcher,
+        "authorization_server_metadata",
         `${issuer.origin}/.well-known/oauth-authorization-server${issuer.pathname === "/" ? "" : issuer.pathname}`
       )
     );
     if (
-      metadata.issuer !== server.oauth.issuer ||
+      !sameUrl(metadata.issuer, server.oauth.issuer) ||
       !metadata.code_challenge_methods_supported.includes("S256")
-    )
+    ) {
+      log.warn("MCP authorization server metadata does not match the stored OAuth profile", {
+        event: "mcp_oauth.authorization_server_mismatch",
+        server_id: server.id,
+        pinned_issuer: loggable(server.oauth.issuer),
+        advertised_issuer: loggable(metadata.issuer),
+        supports_s256: metadata.code_challenge_methods_supported.includes("S256"),
+      });
       throw new McpError("mcp_denied");
+    }
     // The browser-only authorization endpoint may live elsewhere on the issuer's registrable domain;
     // endpoints the control plane calls directly stay pinned to the issuer's exact origin.
     mcpDestinationInRegistrableDomain(metadata.authorization_endpoint, issuer);
@@ -183,7 +279,7 @@ export class McpOAuthService {
         redirect_uris: z.array(z.string()),
       })
       .parse(
-        await oauthRequest(this.fetcher, metadata.registration_endpoint, {
+        await oauthRequest(this.fetcher, "client_registration", metadata.registration_endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -216,7 +312,14 @@ export class McpOAuthService {
     server: McpServerMetadata,
     redirectUri: string
   ): Promise<string> {
-    const client = await this.client(server, redirectUri);
+    const client = await this.client(server, redirectUri).catch((error: unknown) => {
+      // Nothing here reads the user's connection, so a rejected discovery or registration request
+      // is the MCP server's OAuth endpoint failing, not a grant that needs reconnecting.
+      if (error instanceof McpError && error.code === "mcp_reconnect_required") {
+        throw new McpError("mcp_unavailable", 502);
+      }
+      throw error;
+    });
     this.assertProfile(client);
     const state = generateId(32),
       verifier = generateId(32);
@@ -261,7 +364,7 @@ export class McpOAuthService {
     const { connection, transaction, verifier } = claimed;
     try {
       this.assertProfile(connection);
-      if (input.iss !== undefined && input.iss !== connection.issuer)
+      if (input.iss !== undefined && !sameUrl(input.iss, connection.issuer))
         throw new McpError("mcp_denied");
       const credential = await exchange(
         this.fetcher,
