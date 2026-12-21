@@ -22,13 +22,13 @@ The **xAI / SuperGrok** group is disabled by default. An administrator must enab
 
 ### Step 1: Connect SuperGrok
 
-1. Open **Settings > Provider Accounts**.
-2. Choose **Add account > SuperGrok**.
+1. Open **Settings > Model Providers**.
+2. In the **xAI / SuperGrok** card, choose **Connect SuperGrok subscription**.
 3. Open the xAI device authorization page and approve access with the displayed code.
 4. Keep the dialog open until Open-Inspect confirms the connection.
 
-Open-Inspect creates the account as **SuperGrok account** by default. Use **Rename** afterward if
-you need to distinguish multiple subscriptions.
+Open-Inspect creates the account as **SuperGrok account** by default. Use the pencil icon next to
+the name afterward if you need to distinguish multiple subscriptions.
 
 The refresh token is returned directly to the control plane and encrypted there. It is never shown
 in the browser or copied through the sandbox. Provider accounts are installation-wide and available
@@ -36,14 +36,15 @@ to every admitted user in the deployment.
 
 ### Step 2: Configure Defaults
 
-Choose an xAI **Default account** in **Settings > Provider Accounts**. Set **Unattended mode** to
-**Use default account** for Slack, GitHub, Linear, and unpinned automation runs to use SuperGrok, or
-choose **Use API key** to retain the metered API-key path for unattended launches.
+In **Settings > Model Providers**, choose **Make default** on the SuperGrok account. Interactive
+sessions that follow provider policy, and Slack, GitHub, Linear, and unpinned automation runs, then
+use SuperGrok. To default to the metered API-key path, choose **Make default** on an xAI API-key row
+instead. The default applies to interactive and unattended sessions alike.
 
-Defaults affect newly created sessions only. Existing sessions keep their pinned provider-account,
-API-key, or `legacy_scoped_oauth` mode. When a new session has no explicit selection or xAI default,
-it also persists `legacy_scoped_oauth`: a resolved legacy refresh token uses the managed broker,
-while its absence leaves `XAI_API_KEY` available as the compatibility fallback.
+A session pins an explicit selection, and a SuperGrok account chosen as the default stays pinned to
+the account at creation. A session resolved to the default API key without a pinned key stores no
+row and uses the current xAI default API key when its sandbox starts, so changing that default also
+moves existing such sessions.
 
 ### Step 3: Enable and Select Grok
 
@@ -63,20 +64,16 @@ Automation editors expose xAI authentication independently of the configured mod
 
 The provider-account OAuth refresh token stays in the encrypted credential store:
 
-1. Session creation pins a concrete xAI provider account, API-key mode, or legacy scoped-OAuth mode.
-2. In account mode, Open-Inspect removes `XAI_API_KEY` and legacy xAI OAuth fields from the sandbox
-   environment and injects only the non-secret `XAI_OAUTH_MANAGED=1` marker.
-3. The sandbox runtime writes an xAI OAuth sentinel to OpenCode's `auth.json` and installs the xAI
-   auth proxy plugin.
-4. The plugin calls `POST /sessions/:id/provider-auth/xai/access-token` with the session's sandbox
-   credential.
+1. Session creation pins a concrete xAI provider account or API key when one is chosen explicitly.
+2. In account mode, Open-Inspect removes `XAI_API_KEY` from the sandbox environment and injects only
+   the non-secret `XAI_OAUTH_MANAGED=1` marker.
+3. The sandbox runtime installs the `provider-auth.js` plugin and, once OpenCode is up, stores an
+   expired placeholder xAI credential through OpenCode's credential API.
+4. When the credential is about to expire, OpenCode refreshes it through the plugin, which calls
+   `POST /sessions/:id/provider-auth/xai/access-token` with the session's sandbox credential.
 5. The control plane returns a short-lived access token and atomically persists rotated account
    credentials.
-6. The plugin replaces OpenCode's dummy authorization header with the short-lived bearer token.
-
-For a `legacy_scoped_oauth` binding, the generic broker delegates to the legacy scoped refresh path.
-If the resolved secrets contain no legacy xAI refresh token, sandbox preparation leaves
-`XAI_API_KEY` available as the compatibility fallback instead.
+6. OpenCode stores the short-lived access token and sends it as the bearer token.
 
 The sandbox never receives the refresh token. Broker responses use `Cache-Control: no-store`, and
 the endpoint rejects user and service credentials in favor of the matching session's sandbox token.
@@ -85,9 +82,9 @@ the endpoint rejects user and service credentials in favor of the matching sessi
 
 ## Deployment and Rollout
 
-The provider-account xAI proxy plugin is part of `packages/sandbox-runtime`. Before rollout, rebuild
-**every** sandbox runtime image, template, and provider snapshot. Existing images do not gain the
-generic provider-auth endpoint merely because the control plane was deployed.
+The provider-auth plugin is part of `packages/sandbox-runtime`. Before rollout, rebuild **every**
+sandbox runtime image, template, and provider snapshot. Existing images do not gain the generic
+provider-auth endpoint merely because the control plane was deployed.
 
 Before production rollout, run a staging session with an eligible SuperGrok account and verify:
 
@@ -98,10 +95,12 @@ Before production rollout, run a staging session with an eligible SuperGrok acco
 - Sandbox environment inspection reveals neither the refresh token nor `XAI_API_KEY` in account
   mode.
 
-Legacy scoped OAuth continues to work alongside provider accounts. Set an xAI default when new
-sessions should use the connected account; existing sessions keep their pinned authentication. The
-settings page lists legacy key locations so operators can remove them after legacy-bound sessions
-are no longer needed. See [Using OpenAI Models](OPENAI_MODELS.md#deployment-and-coexistence).
+`XAI_OAUTH_*` secrets are no longer read. Run the admin migration in **Settings > Migrations** to
+move global ones into a connected account. Set an xAI default when new sessions should use the
+connected account; existing sessions keep a pinned account or API key. Sessions bound only through
+legacy scoped OAuth lose that binding: start new sessions with the connected account (existing ones
+fall back to the default API key). See
+[Using OpenAI Models](OPENAI_MODELS.md#deployment-and-coexistence).
 
 ---
 
@@ -114,8 +113,9 @@ The xAI group is opt-in and is not part of the default enabled model set.
 
 ### Session uses API-key mode unexpectedly
 
-Inspect the session or automation authentication selector and verify the xAI default and unattended
-mode. Without a default or explicit choice, new sessions preserve legacy scoped behavior.
+Inspect the session or automation authentication selector and verify the xAI default connection and
+default API key. Without an explicit choice or pinned key, sessions use the current default API key
+at sandbox start.
 
 ### `xAI token refresh failed: unauthorized` or `invalid_grant`
 
@@ -124,8 +124,8 @@ provider account and complete xAI device authorization again.
 
 ### `Model not found: xai/grok-4.7`, `xai/grok-4.6`, `xai/grok-4.5`, or `xai/grok-build-0.1`
 
-Rebuild the sandbox image so it includes the xAI auth proxy plugin and confirm the deployment uses
-OpenCode 1.17.18 or newer.
+Rebuild the sandbox image so it includes the provider-auth plugin and the OpenCode release pinned in
+`packages/sandbox-images/toolchain.json`.
 
 ### xAI rejects the model or account
 

@@ -13,7 +13,7 @@ import { encryptProviderAuthorizationPayload } from "../../src/auth/provider-acc
 import type { SqlDatabase, SqlStatement } from "../../src/db/sql-database";
 import { ProviderDeviceAuthorizationFinalizer } from "../../src/model-provider-accounts/device-authorization-finalizer";
 import { ProviderDeviceAuthorizationService } from "../../src/model-provider-accounts/device-authorization-service";
-import { cleanD1Tables } from "./cleanup";
+import { cleanD1TablesWithoutProviders } from "./cleanup";
 import { serviceFetch } from "./helpers";
 
 const ACCOUNT_ID = "22".repeat(16);
@@ -76,8 +76,8 @@ function parseOpenAICredential(
 }
 
 describe("provider account device authorization routes", () => {
-  beforeEach(cleanD1Tables);
-  afterEach(cleanD1Tables);
+  beforeEach(cleanD1TablesWithoutProviders);
+  afterEach(cleanD1TablesWithoutProviders);
 
   it("creates an account, keeps responses secret-free, and replays the connected result", async () => {
     const { response, result } = await start();
@@ -602,6 +602,62 @@ describe("provider account device authorization routes", () => {
       })
     ).resolves.toEqual({ type: "target_changed" });
     await expect(readRows()).resolves.toEqual(before);
+  });
+
+  it("keeps a concurrent refresh's metadata when a device reconnect merges over a stale read", async () => {
+    await ensureAuthenticatedUser();
+    await seedAccount();
+    await env.DB.prepare("UPDATE model_provider_accounts SET metadata = ? WHERE id = ?")
+      .bind(JSON.stringify({ email: "a@example.com", plan: "plus" }), ACCOUNT_ID)
+      .run();
+    const { result } = await start({ operation: "reconnect", providerAccountId: ACCOUNT_ID });
+    const now = Date.now();
+    await env.DB.prepare(
+      `UPDATE model_provider_account_authorizations
+       SET state = 'processing', processing_owner = ?, processing_started_at = ?
+       WHERE id = ?`
+    )
+      .bind("metadata-race-owner", now, result.transactionId)
+      .run();
+    const transaction = await new ProviderAccountAuthorizationStore(env.DB).getOwned(
+      "11111111111111111111111111111111",
+      result.transactionId
+    );
+
+    // A refresh rewrites metadata after the reconnect read it but before its batch runs.
+    let injected = false;
+    const racingDb: SqlDatabase = {
+      prepare: (query: string) => env.DB.prepare(query) as SqlStatement,
+      batch: (async (statements: SqlStatement[]) => {
+        if (!injected) {
+          injected = true;
+          await env.DB.prepare("UPDATE model_provider_accounts SET metadata = ? WHERE id = ?")
+            .bind(JSON.stringify({ email: "a@example.com", plan: "pro" }), ACCOUNT_ID)
+            .run();
+        }
+        return env.DB.batch(statements as D1PreparedStatement[]);
+      }) as SqlDatabase["batch"],
+    };
+    await expect(
+      new D1ModelProviderAccountAtomicWriter(
+        racingDb,
+        env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY!
+      ).finalizeDeviceAuthorizationReconnect({
+        authorization: transaction as ProcessingProviderAuthorization,
+        accountId: ACCOUNT_ID,
+        expectedExternalAccountId: "acct-integration",
+        externalAccountId: "acct-integration",
+        credential: { refreshToken: "new-secret" },
+        credentialSchemaVersion: 1,
+        accessTokenExpiresAt: null,
+        metadata: { email: "b@example.com" },
+        now: now + 2,
+      })
+    ).resolves.toEqual({ type: "connected" });
+    const row = await env.DB.prepare("SELECT metadata FROM model_provider_accounts WHERE id = ?")
+      .bind(ACCOUNT_ID)
+      .first<{ metadata: string }>();
+    expect(JSON.parse(row!.metadata)).toEqual({ email: "a@example.com", plan: "pro" });
   });
 
   it("reconnects an account that was already disabled when authorization started", async () => {

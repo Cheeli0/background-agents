@@ -10,8 +10,8 @@ from tests.runtime_helpers import make_opencode_server
 async def reasoning_config(tmp_path):
     server = make_opencode_server({}, workspace_path=tmp_path)
     with (
-        patch.object(server, "_setup_managed_oauth"),
-        patch.object(server, "_prepare_opencode_filesystem", return_value=set()),
+        patch.object(server, "_seed_managed_credentials", new_callable=AsyncMock),
+        patch("sandbox_runtime.opencode_server.install_bin_scripts"),
         patch.object(server, "_wait_for_health", new_callable=AsyncMock),
         patch(
             "sandbox_runtime.opencode_server.asyncio.create_subprocess_exec",
@@ -28,9 +28,9 @@ async def reasoning_config(tmp_path):
 
 
 async def test_manual_variants_available_when_switching_from_adaptive_model(reasoning_config):
-    assert reasoning_config["model"] == "anthropic/claude-sonnet-4-6"
+    assert reasoning_config["model"] == "anthropic/claude-sonnet-5-5"
     models = reasoning_config["provider"]["anthropic"]["models"]
-    assert set(models) == {"claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5"}
+    assert set(models) == {"claude-haiku-4-5"}
     for model in models.values():
         assert model == {
             "variants": {

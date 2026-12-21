@@ -1,185 +1,74 @@
+/**
+ * The thread's agent session status in Slack: `processing` while a turn runs,
+ * `active` when it ends, `closed` when the thread is closed. Slack shows the
+ * status in the user's sessions list and, while `processing`, a "Working…"
+ * indicator with a native stop button (see `events/session-stopped.ts`).
+ *
+ * https://docs.slack.dev/ai/agent-sessions
+ */
+
 import { z } from "zod";
 import { createLogger } from "./logger";
+import { OUTBOUND_REQUEST_TIMEOUT_MS } from "./request-options";
 import type { Env } from "./types";
 import { isThreadSessionClosed, lookupThreadSession } from "./sessions/thread-session-store";
 
-const SLACK_SET_STATUS_URL = "https://slack.com/api/assistant.threads.setStatus";
-const DEFAULT_STATUS_PART_MAX_LENGTH = 80;
-const DEFAULT_STATUS_TEXT_MAX_LENGTH = 80;
-const LOADING_MESSAGE_MAX_LENGTH = 50;
-const FILE_ARG_KEYS = ["filePath", "file_path", "filepath", "path", "file"];
-/** The indicator Slack shows while a turn is in flight, whatever the turn is doing. */
-export const ASSISTANT_WORKING_STATUS = "Working...";
+const SLACK_SET_STATUS_URL = "https://slack.com/api/agents.sessions.setStatus";
+/** Slack's limit on a session title. */
+const MAX_TITLE_LENGTH = 200;
 
-const log = createLogger("activity-status");
+const log = createLogger("agent-session-status");
+
+export type AgentSessionStatus = "processing" | "active" | "suspended" | "closed";
+
+/** Why the status is being set; names the log event. */
+export type AgentSessionStatusEvent =
+  "start" | "no_turn" | "refresh" | "turn_end" | "stopped" | "closed";
 
 const slackSetStatusResponseSchema = z
   .object({
     ok: z.boolean(),
     error: z.string().optional(),
-    retryAfter: z.number().optional(),
-    detail: z.unknown().optional(),
+    warning: z.string().optional(),
     response_metadata: z.unknown().optional(),
-    warning: z.unknown().optional(),
-    warnings: z.unknown().optional(),
   })
   .passthrough();
 
-type AssistantThreadStatusOptions = {
-  loadingMessages?: string[];
-};
+type AgentSessionStatusResult =
+  | { ok: true; warning?: string }
+  | { ok: false; error: string; retryAfter?: number; responseMetadata?: unknown };
 
-type AssistantThreadStatusResult =
-  | { ok: true }
-  | {
-      ok: false;
-      error: string;
-      retryAfter?: number;
-      detail?: unknown;
-      responseMetadata?: unknown;
-      warning?: unknown;
-    };
-
-type AssistantStatusMeta = {
-  event: "start" | "tool_call" | "refresh";
-  traceId?: string;
-  sessionId?: string;
-  tool?: string;
-  callId?: string;
-};
-
-function valueToText(value: unknown): string {
-  if (value == null) return "";
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
+/** A session title as one line Slack accepts, or undefined when nothing is left. */
+export function formatSessionTitle(text: string | undefined): string | undefined {
+  const line = (text ?? "")
+    .replace(/<@[A-Z0-9]+(?:\|[^>]*)?>/g, "")
+    .split("\n")
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .find(Boolean);
+  if (!line) return undefined;
+  return line.length > MAX_TITLE_LENGTH ? `${line.slice(0, MAX_TITLE_LENGTH - 1)}…` : line;
 }
 
-export function normalizeStatusText(value: unknown): string {
-  return valueToText(value)
-    .replace(/<!subteam\^[^>|]+(?:\|([^>]+))?>/g, (_match, label: string | undefined) => {
-      return label || "subteam";
-    })
-    .replace(/<!([a-zA-Z_]+)(?:\|[^>]*)?>/g, "$1")
-    .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, "@$1")
-    .replace(/<#([A-Z0-9]+)(?:\|([^>]+))?>/g, (_match, id: string, label: string | undefined) => {
-      return `#${label || id}`;
-    })
-    .replace(/[<>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-export function truncateStatusPart(
-  value: unknown,
-  maxLength = DEFAULT_STATUS_PART_MAX_LENGTH
-): string {
-  const text = normalizeStatusText(value);
-  if (text.length <= maxLength) return text;
-  if (maxLength <= 3) return ".".repeat(Math.max(0, maxLength));
-  return `${text.slice(0, maxLength - 3)}...`;
-}
-
-function prepareStatusText(value: unknown): string {
-  return truncateStatusPart(value, DEFAULT_STATUS_TEXT_MAX_LENGTH);
-}
-
-function prepareLoadingMessageText(value: unknown): string {
-  return truncateStatusPart(value, LOADING_MESSAGE_MAX_LENGTH);
-}
-
-function firstArg(args: Record<string, unknown>, keys: string[], fallback: string): string {
-  for (const key of keys) {
-    const value = args[key];
-    const text = truncateStatusPart(value);
-    if (text) return text;
-  }
-  return fallback;
-}
-
-function compactPathPart(value: unknown, maxLength: number): string {
-  const text = normalizeStatusText(value);
-  if (!text) return "";
-
-  const normalized = text.replace(/\\/g, "/").replace(/^\/workspace\/[^/]+\//, "");
-  if (normalized.length <= maxLength) return normalized;
-
-  const parts = normalized.split("/").filter(Boolean);
-  for (let count = Math.min(3, parts.length); count > 0; count -= 1) {
-    const tail = parts.slice(-count).join("/");
-    if (tail.length <= maxLength) return tail;
-  }
-
-  return truncateStatusPart(parts.at(-1) ?? normalized, maxLength);
-}
-
-function fileArg(args: Record<string, unknown>, prefix: string, fallback: string): string {
-  const maxLength = LOADING_MESSAGE_MAX_LENGTH - prefix.length - 1;
-  for (const key of FILE_ARG_KEYS) {
-    const text = compactPathPart(args[key], maxLength);
-    if (text) return text;
-  }
-  return fallback;
-}
-
-export function formatToolStatus(tool: string, args: Record<string, unknown> = {}): string {
-  const normalizedTool = normalizeStatusText(tool);
-  const toolKey = normalizedTool.toLowerCase();
-
-  switch (toolKey) {
-    case "read":
-    case "read_file":
-      return `Reading ${fileArg(args, "Reading", "file")}`;
-    case "edit":
-    case "edit_file":
-      return `Editing ${fileArg(args, "Editing", "file")}`;
-    case "write":
-    case "write_file":
-      return `Writing ${fileArg(args, "Writing", "file")}`;
-    case "bash":
-    case "execute_command":
-      return `Running ${firstArg(args, ["command", "cmd"], "command")}`;
-    case "grep":
-    case "search_files":
-      return `Searching for ${firstArg(args, ["pattern", "query"], "query")}`;
-    case "glob":
-      return `Finding ${firstArg(args, ["pattern", "query"], "files")}`;
-    default:
-      return `Using tool: ${truncateStatusPart(normalizedTool || "unknown")}`;
-  }
-}
-
-export async function setAssistantThreadStatus(
+export async function setAgentSessionStatus(
   token: string,
   channel: string,
   threadTs: string,
-  status: string,
-  options: AssistantThreadStatusOptions = {}
-): Promise<AssistantThreadStatusResult> {
+  status: AgentSessionStatus,
+  options: { title?: string } = {}
+): Promise<AgentSessionStatusResult> {
   let response: Response;
-  const normalizedStatus = prepareStatusText(status);
-  const loadingMessages = options.loadingMessages
-    ?.map((message) => prepareLoadingMessageText(message))
-    .filter(Boolean)
-    .slice(0, 10);
-
   try {
     response = await fetch(SLACK_SET_STATUS_URL, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         channel_id: channel,
         thread_ts: threadTs,
-        status: normalizedStatus,
-        ...(loadingMessages?.length ? { loading_messages: loadingMessages } : {}),
+        status,
+        // Slack uses the title only when this call creates the session.
+        ...(options.title ? { title: options.title } : {}),
       }),
+      signal: AbortSignal.timeout(STATUS_REQUEST_TIMEOUT_MS),
     });
   } catch {
     return { ok: false, error: "network_error" };
@@ -194,103 +83,122 @@ export async function setAssistantThreadStatus(
       ...(Number.isFinite(retryAfter) ? { retryAfter } : {}),
     };
   }
+  if (!response.ok) return { ok: false, error: `http_${response.status}` };
 
-  if (!response.ok) {
-    return { ok: false, error: `http_${response.status}` };
-  }
-
+  let body: unknown;
   try {
-    const parsed = slackSetStatusResponseSchema.safeParse(await response.json());
-    if (!parsed.success) {
-      return { ok: false, error: "invalid_response" };
-    }
+    body = await response.json();
+  } catch (error) {
+    // The deadline also covers the body: a stalled body is a failure in transit.
+    const timedOut =
+      error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+    return { ok: false, error: timedOut ? "network_error" : "invalid_response" };
+  }
+  try {
+    const parsed = slackSetStatusResponseSchema.safeParse(body);
+    if (!parsed.success) return { ok: false, error: "invalid_response" };
     const envelope = parsed.data;
     if (!envelope.ok) {
-      if (!envelope.error) {
-        return { ok: false, error: "invalid_response" };
-      }
       return {
         ok: false,
-        error: envelope.error,
-        ...(envelope.retryAfter ? { retryAfter: envelope.retryAfter } : {}),
-        ...(envelope.detail ? { detail: envelope.detail } : {}),
+        error: envelope.error ?? "invalid_response",
         ...(envelope.response_metadata ? { responseMetadata: envelope.response_metadata } : {}),
-        ...(envelope.warning || envelope.warnings
-          ? { warning: envelope.warning ?? envelope.warnings }
-          : {}),
       };
     }
-    return { ok: true };
+    return envelope.warning ? { ok: true, warning: envelope.warning } : { ok: true };
   } catch {
     return { ok: false, error: "invalid_response" };
   }
 }
 
-export async function setAssistantThreadStatusBestEffort(
+/** Wait before the one retry of a status write that failed in transit or on Slack's side. */
+/**
+ * Deadline for one status write. Short, so an activity refresh with its write
+ * finishes inside the control plane's completion fence.
+ */
+export const STATUS_REQUEST_TIMEOUT_MS = Math.min(3_000, OUTBOUND_REQUEST_TIMEOUT_MS);
+export const STATUS_RETRY_DELAY_MS = 1_000;
+/** A rate limit asking for a longer wait than this is not retried. */
+export const MAX_STATUS_RETRY_DELAY_MS = 5_000;
+
+/**
+ * How long to wait before retrying a failed Slack write, or null when it should
+ * not be retried: only a failure in transit, on Slack's side, or a short rate
+ * limit is worth one more try.
+ */
+export function slackRetryDelayMs(
+  result: { ok: true } | { ok: false; error: string; retryAfter?: number }
+): number | null {
+  if (result.ok) return null;
+  if (result.error === "ratelimited") {
+    const delayMs = (result.retryAfter ?? STATUS_RETRY_DELAY_MS / 1000) * 1000;
+    return delayMs <= MAX_STATUS_RETRY_DELAY_MS ? delayMs : null;
+  }
+  if (result.error === "network_error" || /^http_5\d\d$/.test(result.error)) {
+    return STATUS_RETRY_DELAY_MS;
+  }
+  return null;
+}
+
+/**
+ * Set the thread's session status, never throwing. A thread closed to this
+ * session is left alone, except to mark it `closed`. A write that fails in
+ * transit, on Slack's side or on a short rate limit is tried once more: a
+ * `processing` status left behind lasts an hour, since Slack never clears it.
+ */
+export async function setAgentSessionStatusBestEffort(
   env: Env,
   channel: string,
   threadTs: string,
-  status: string,
-  meta: AssistantStatusMeta
+  status: AgentSessionStatus,
+  meta: { event: AgentSessionStatusEvent; traceId?: string; sessionId?: string; title?: string }
 ): Promise<void> {
   const startTime = Date.now();
-  const eventName =
-    meta.event === "tool_call"
-      ? "slack.assistant_status.tool_call"
-      : meta.event === "refresh"
-        ? "slack.assistant_status.refresh"
-        : "slack.assistant_status.start";
+  const eventName = `slack.agent_session.${meta.event}`;
   const base = {
     trace_id: meta.traceId,
     session_id: meta.sessionId,
-    tool: meta.tool,
-    call_id: meta.callId,
+    status,
     channel,
     thread_ts: threadTs,
   };
 
   try {
-    const closed = meta.sessionId
-      ? await isThreadSessionClosed(env, channel, threadTs, meta.sessionId)
-      : (await lookupThreadSession(env, channel, threadTs))?.closed;
-    if (closed) return;
-    const statusText = meta.event === "tool_call" ? ASSISTANT_WORKING_STATUS : status;
-    const requestStatusLength = prepareStatusText(statusText).length;
-    const requestLoadingMessageLengths = [status].map(
-      (message) => prepareLoadingMessageText(message).length
-    );
-    const result = await setAssistantThreadStatus(
-      env.SLACK_BOT_TOKEN,
-      channel,
-      threadTs,
-      statusText,
-      {
-        loadingMessages: [status],
-      }
-    );
-
+    if (status !== "closed") {
+      const closed = meta.sessionId
+        ? await isThreadSessionClosed(env, channel, threadTs, meta.sessionId)
+        : (await lookupThreadSession(env, channel, threadTs))?.closed;
+      if (closed) return;
+    }
+    const write = () =>
+      setAgentSessionStatus(env.SLACK_BOT_TOKEN, channel, threadTs, status, {
+        title: formatSessionTitle(meta.title),
+      });
+    let result = await write();
+    // A refresh is not retried: the next one comes within a minute, and a late
+    // retry could land after the turn has ended and set `active`.
+    const retryDelayMs = meta.event === "refresh" ? null : slackRetryDelayMs(result);
+    if (retryDelayMs !== null) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      result = await write();
+    }
     if (result.ok) {
       log.info(eventName, {
         ...base,
         outcome: "success",
+        // `missing_agent_session_stopped_event_subscription` means the app manifest
+        // lacks the event, so Slack shows no stop button.
+        slack_warning: result.warning,
         duration_ms: Date.now() - startTime,
       });
       return;
     }
-
     log.warn(eventName, {
       ...base,
       outcome: "error",
       slack_error: result.error,
-      slack_detail: result.detail,
       slack_response_metadata: result.responseMetadata,
-      slack_warning: result.warning,
       retry_after: result.retryAfter,
-      request_status_length: requestStatusLength,
-      request_loading_message_count: requestLoadingMessageLengths.length,
-      request_loading_message_lengths: requestLoadingMessageLengths,
-      raw_status_length: normalizeStatusText(statusText).length,
-      raw_loading_message_lengths: [status].map((message) => normalizeStatusText(message).length),
       duration_ms: Date.now() - startTime,
     });
   } catch (error) {

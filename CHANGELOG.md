@@ -2,6 +2,363 @@
 
 New features, integrations, and notable improvements to Open-Inspect — newest first.
 
+## December 21, 2026
+
+**Updated sandbox toolchain.** Prebuilt sandboxes update pinned tools including OpenCode 2.6.6,
+Codex 0.179.0, uv 0.14.0, Bun 1.5, and pnpm 12.30. See
+[sandbox images](packages/sandbox-images/README.md).
+
+## December 18, 2026
+
+**Auto-merge queued prompts into one turn.** Consecutive matching queued prompts—such as
+back-to-back web prompts or Autofix feedback from the same reviewer—now combine into a single turn,
+and queued and timeline messages show author, source, and model attribution. See
+[Merged turns](packages/docs/content/docs/sessions/follow-ups-and-stopping.mdx#merged-turns).
+
+## December 17, 2026
+
+**GitHub App configuration check.** Run **Check App configuration** under **Settings › Integrations
+› GitHub** to verify that your App installation has the webhook events, permissions, and delivery
+health required by your enabled features. See
+[GitHub](packages/docs/content/docs/integrations/github.mdx#troubleshooting).
+
+**Suggested review bot logins in Autofix settings.** Autofix settings now include one-click
+suggestions and inline guidance for entering exact third-party review bot `[bot]` logins such as
+GitHub Copilot. See
+[Third-party review bot logins](packages/docs/content/docs/integrations/github.mdx#third-party-review-bot-logins).
+
+**GitHub Command automations, comment text filter, and 250-repo limit.** Start automations from
+slash commands in PR or issue comments with the new **GitHub Command** trigger, filter comment
+events with **Comment Text**, and watch up to 250 repositories per GitHub Event automation. See
+[GitHub Command](packages/docs/content/docs/automations/github-events.mdx#github-command) and
+[Comment Text](packages/docs/content/docs/automations/github-events.mdx#comment-text).
+
+## December 16, 2026
+
+**Single-message Slack session start.** New Slack requests now acknowledge with an eyes reaction and
+attach **View Session** directly to the first progress plan instead of posting a separate "Starting
+work..." message. See
+[While the agent works](packages/docs/content/docs/integrations/slack.mdx#while-the-agent-works).
+
+## December 14, 2026
+
+**Setup output on failed image builds.** When `.openinspect/setup.sh` fails during a prebuilt image
+build, the build status now includes the last lines of script output with credential-like
+environment values masked. See
+[Repository lifecycle scripts](packages/docs/content/docs/configure/lifecycle-scripts.mdx#failure-semantics).
+
+**Slack agent sessions, live progress plans, and native Stop button.** Slack threads now run as
+Slack agent sessions with a live tool-call checklist and Slack's native Stop button (existing Slack
+apps need the `agent_session_stopped` event added under Event Subscriptions). See
+[While the agent works](packages/docs/content/docs/integrations/slack.mdx#while-the-agent-works).
+
+## December 13, 2026
+
+**The local MCP server is removed.** `packages/mcp-server`, deprecated since your OpenInspect web
+app began serving the same tools at `/mcp`, is gone. If you registered it with
+`OPEN_INSPECT_CONTROL_PLANE_URL` and `OPEN_INSPECT_TOKEN`, run `claude mcp remove open-inspect`
+(with the `-s` scope you added it in), then
+`claude mcp add --transport http open-inspect https://<your-open-inspect-web-app>/mcp`, and sign in
+with OAuth or add `--header "Authorization: Bearer oi_pat_..."` to keep using your token. Use the
+web app's URL, not the control plane URL you set before: the control plane does not answer `/mcp`
+itself, and **Settings › Access tokens** shows the exact URL. One behaviour differs: on the hosted
+server, cancelling a tool call that writes in several steps, such as `create_session` or a skill
+import, does not stop its later steps. See
+[MCP server](packages/docs/content/docs/integrations/mcp-server.mdx).
+
+**GPT-6.3 Astra on the Codex harness.** `openai/gpt-6.3-astra` now runs on the Codex harness as well
+as OpenCode. See [Choosing a model](packages/docs/content/docs/models/choosing-a-model.mdx#openai).
+
+## December 12, 2026
+
+**Updated sandbox toolchain.** Prebuilt sandboxes update pinned tools including OpenCode 2.5.1,
+Codex 0.177.4, Chrome 159, and pnpm 12. See [sandbox images](packages/sandbox-images/README.md).
+
+## December 11, 2026
+
+**GPT-6.3 Astra and model catalog sync.** Adds `openai/gpt-6.3-astra`, `opencode/amazon-ergo-1.0`,
+and `opencode/qwen3.8-omni-flash` to the model catalog, and removes deprecated models:
+`kimi-code-plan-global/k3` and `kimi-code-plan-global/k3-256k` (mapped to
+`kimi-code-plan-global/kimi-for-coding`), `opencode/minimax-m2.5` (mapped to `opencode/minimax-m3`),
+`opencode/gemini-4-argon` (mapped to `opencode/gemini-4-carbon`), and `opencode-go/gemini-4-argon`
+(falls back to the deployment default, as no other Gemini model is available on OpenCode Go).
+
+**Web intents for new sessions.** Links with query parameters (`prompt`, `repository`, `harness`,
+`model`) prefill the new-session form without starting a session. See
+[Web intents](packages/docs/content/docs/integrations/web-intents.mdx).
+
+## December 9, 2026
+
+**Require linked GitHub account for Slack sessions.** Administrators can restrict Slack-started
+sessions to users with a linked GitHub account under **Settings › Integrations › Slack**. See
+[Slack](packages/docs/content/docs/integrations/slack.mdx).
+
+**GitHub mentions on PRs from workspace-owned sessions.** When the workspace requires a team for new
+sessions, mentions on a PR opened by a workspace-owned session (such as a workspace automation) now
+route to the sender's team instead of failing. If no team can be chosen, the bot replies on the PR
+instead of reacting with no session.
+
+**Hosted MCP endpoint moves to the web app.** The hosted `/mcp` server is now served by the web app
+instead of the control plane, so existing MCP clients configured with the control plane URL must
+switch to `https://<your-web-app>/mcp` (shown in **Settings › Access tokens**). See
+[MCP server](packages/docs/content/docs/integrations/mcp-server.mdx).
+
+## December 8, 2026
+
+**Connected profile tags and member detail view.** Workspace access shows each member's connected
+accounts and links to a detail page with their linked identities, teams, and account details. See
+[Workspace access and roles](packages/docs/content/docs/administration/workspace-access.mdx#managing-members).
+
+## December 7, 2026
+
+**Clearer provider connections.** Connections show which account they are and who connected them,
+and the legacy scoped OAuth refresh is removed.
+
+**Upgrade note (provider cleanup).** `OPENAI_OAUTH_*` and `XAI_OAUTH_*` secrets are no longer read;
+after upgrading, run the secret migration in Settings > Migrations and reconnect accounts that used
+scoped secrets.
+
+**Multi-repository GitHub event automations.** A GitHub Event automation can watch up to 10
+repositories instead of one. See
+[GitHub event triggers](packages/docs/content/docs/automations/github-events.mdx#repositories-and-event-type).
+
+**Amazon Bedrock model provider.** Run Amazon Ergo and Nova models on OpenCode with a Bedrock API
+key or the sandbox's AWS default credentials.
+
+**Upgrade note (Amazon Bedrock).** `AWS_BEARER_TOKEN_BEDROCK` and `AWS_BEDROCK_REGION` are now
+reserved, and scoped secrets with these names stop applying.
+
+**Sync model catalog (3 removals, 6 additions).** Adds new OpenCode models and new Google Vertex AI
+models; retired models map to their replacements.
+
+**Start a GitHub review from a comment.** Comment `/oi-review` on a pull request to ask the bot for
+a fresh review. See [GitHub integration](docs/integrations/GITHUB.md#supported-workflows).
+
+## December 5, 2026
+
+**Google Vertex AI model provider.** Run Claude and Gemini models on OpenCode from your own Google
+Cloud project, with a service account or keyless Application Default Credentials.
+
+**Upgrade note (Google Vertex AI).** `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION`,
+`GOOGLE_VERTEX_CREDENTIALS_JSON`, and `GOOGLE_VERTEX_LABELS_JSON` are now reserved, and scoped
+secrets with these names stop applying. Connect Vertex under **Settings > Model Providers** instead.
+
+**Chrome DevTools CLI in sandboxes.** Agents can profile pages and run Lighthouse.
+
+**Slack and Linear classification through Model Providers.** The model that picks a repository for a
+Slack message or Linear issue is now the **Classification model** in **Settings > Integrations >
+Slack** and **Linear**, and it runs in the control plane on an API key connected under **Settings >
+Model Providers**. Anthropic and OpenAI models are supported; a subscription does not count. See
+[Slack](packages/docs/content/docs/integrations/slack.mdx#classification-model) and
+[Model providers](packages/docs/content/docs/models/provider-accounts.mdx).
+
+**Upgrade note (classification).**
+
+1. Connect an API key for the classification model's provider under **Settings > Model Providers**.
+2. Pick a **Classification model** in **Settings > Integrations > Slack** and in **Linear**. Saving
+   either integration's settings now requires one. Until it is picked, the bots ask the user for the
+   repository and post a notice for an administrator.
+3. The deploy-time classifier settings are removed: `ANTHROPIC_API_KEY`,
+   `CLASSIFICATION_ANTHROPIC_API_KEY`, `CLASSIFICATION_OPENAI_API_KEY`,
+   `CLASSIFICATION_BEDROCK_API_KEY`, `CLASSIFICATION_MODEL`, and `CLASSIFICATION_REASONING_EFFORT`.
+   The Cloudflare deploy deletes the `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `BEDROCK_API_KEY`
+   secrets from the Slack and Linear bot Workers. Delete the old values from `deploy.env` and from
+   your GitHub secrets and variables.
+4. Classification through Amazon Bedrock is unavailable until Bedrock support lands. Deployments
+   that set `CLASSIFICATION_MODEL=bedrock/...` should pick an Anthropic or OpenAI model, or the bots
+   ask for the repository each time.
+
+## December 4, 2026
+
+**Models only from connected providers.** Sessions, child sessions, automations, integration
+defaults, and prompts accept a model only when its provider is connected under **Settings > Model
+Providers** in a way the session's harness can use: an API key, or a subscription account the
+harness supports (OpenCode, for example, uses Anthropic only through an API key). Other models are
+refused with `provider_not_connected`.
+
+**Upgrade note (legacy OpenAI and xAI OAuth).** Global `OPENAI_OAUTH_*` and `XAI_OAUTH_*` secrets do
+not count as a connection, so OpenAI and xAI sessions and automation runs on them are refused after
+this upgrade. Run the migration in **Settings > Migrations** (**Preview** first): it turns global
+legacy OAuth secrets into subscription accounts and deletes the secrets. Repository and environment
+scoped OAuth secrets are not migrated; reconnect those accounts under Model Providers.
+
+**Connect LLM providers in Settings.** Connect each model provider with a subscription or an API key
+under **Settings > Model Providers**. See
+[Model providers](packages/docs/content/docs/models/provider-accounts.mdx).
+
+**One default connection per provider.** The separate unattended setting is replaced by a single
+default connection (a subscription account or an API key); providers that used the API key for
+unattended sessions keep using it once a key is connected.
+
+**Provider API keys are no longer scoped secrets.** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `ZHIPU_API_KEY`, and `KIMI_API_KEY` are
+reserved: global, team, repository, and environment secrets can no longer use them, and existing
+ones are ignored.
+
+**Removed deploy-time Anthropic key.** The Terraform `anthropic_api_key` variable, the Modal
+`llm-api-keys` secret, `TF_VAR_anthropic_api_key`, and the AWS control plane `ANTHROPIC_API_KEY`
+secret are no longer used; Terraform does not delete an existing Modal `llm-api-keys` secret, so
+remove that leftover secret from Modal yourself. Slack and Linear classifier keys
+(`CLASSIFICATION_*` and the bot `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` bindings) are unchanged in this
+release.
+
+**Upgrade note.** Remove `anthropic_api_key` from your `terraform.tfvars` and workflows, then
+re-enter the Anthropic key under **Settings > Model Providers**. For keys saved as scoped secrets,
+an administrator can run the migration once from **Settings > Migrations** (**Preview** shows the
+result first). It copies them into the provider store with the global value winning, reports and
+skips conflicting scoped values, and deletes the originals that migrated.
+
+## December 3, 2026
+
+**Simplified MCP server setup.** A remote MCP server that uses each user's OAuth connection now
+needs only its URL. OpenInspect reads the OAuth issuer and resource from the server's own metadata
+when you save, shows the issuer read-only, and rejects the save with an explanation if the metadata
+is missing or names a different resource. See
+[MCP servers](packages/docs/content/docs/configure/mcp-servers.mdx).
+
+**agent-browser 0.45.0 in sandboxes.** Sandboxes move from agent-browser 0.37.0 to 0.45.0, which no
+longer reports "✓ Done" for a dropdown choice that never took effect or for a command given no
+target.
+
+## November 30, 2026
+
+**Run the web app on your AWS instance.** Setting `web` in the AWS Terraform environment runs the
+web app as an opt-in container beside the control plane, so the deployment needs neither Vercel nor
+Cloudflare. See [The web app on the instance](docs/AWS_BRING_UP.md#the-web-app-on-the-instance).
+
+**Retired OpenCode models removed.** Removes models the OpenCode gateways no longer serve:
+`opencode/qwen3.7-max`, `opencode-go/grok-4.6`, `opencode-go/glm-5.1`, `opencode-go/kimi-k2.6`,
+`opencode-go/deepseek-v4-flash`, `opencode-go/deepseek-v4-flash-vision-exp`,
+`opencode-go/qwen3.7-max`, and `opencode-go/qwen3.6-plus`. Saved selections move to
+`opencode/qwen3.8-max`, `opencode-go/grok-4.7`, `opencode-go/glm-5.3`, `opencode-go/kimi-k3`,
+`opencode-go/deepseek-v4.1-flash` (for both DeepSeek V4 Flash models), `opencode-go/qwen3.8-max`,
+and `opencode-go/qwen3.7-plus` respectively.
+
+## November 29, 2026
+
+**The OpenCode harness runs OpenCode 2.** Models, integrations, and subscriptions work as before,
+but tools in a repository's `.opencode/tool` are no longer loaded, repository plugins must use the
+OpenCode 2 format, and Code Mode, the `question` tool, and worktree tools are off. See
+[OpenCode 2](packages/docs/content/docs/models/agent-harnesses.mdx#opencode-2).
+
+**Claude Haiku 5.5 and Claude Fable 5.2.** Adds `anthropic/claude-haiku-5-5` and
+`anthropic/claude-fable-5-2` to the model picker, both with the full low to max effort range. Both
+run on the OpenCode and Claude Agent harnesses.
+
+**New models on OpenCode Zen and OpenCode Go.** Zen gains Gemini 4 Neon and Hydrogen, Kimi K3.1 Pro,
+GLM 5.3 and 5.3 Flash, Qwen3.8 Max and Flash, DeepSeek V4.1 Flash, MiniMax M3, Mistral Large 4, and
+the Meta Muse Ember, Wonder, and Spark 1.3 models. Go gains Qwen4 Max, Hy4, LongCat 2.5, Kimi K3.1
+Pro, MiniMax M3.1 Flash, MiMo V2.6 Pro and Flash, Claude Haiku 5.5, GPT-6 Luna, and Grok 4.7. The
+Muse models offer low and above, because Open-Inspect has no `minimal` effort. Models from these
+groups are off until you enable them in **Settings › Models**. See
+[Available models](docs/AVAILABLE_MODELS.md).
+
+**GLM 5.3 Flash, GLM 5.4, and DeepSeek V4.1 Flash on their own plans.** Adds
+`zai-coding-plan/glm-5.3-flash`, `zai-coding-plan/glm-5.4`, and `deepseek/deepseek-flash`.
+
+**Deprecated models removed, and the default moves to Claude Sonnet 5.5.** Removes the models
+models.dev marks deprecated: `anthropic/claude-sonnet-4-5` and `anthropic/claude-opus-4-5`;
+`opencode/kimi-k2.5`, `opencode/kimi-k2.6`, `opencode/glm-5`, `opencode/glm-5.1`, and
+`opencode/glm-5.2`; `opencode-go/glm-5.2`, `opencode-go/longcat-2.0`, `opencode-go/mimo-v2.5`,
+`opencode-go/mimo-v2.5-pro`, and `opencode-go/minimax-m2.7`; `zai-coding-plan/glm-5.2`; and
+`deepseek/deepseek-v4-flash`. Saved selections move to the newest model in the same family (for
+example Sonnet 4.5 to Sonnet 5.5, Kimi K2.x to Kimi K3, GLM 5.x to GLM 5.3); `opencode-go/mimo-v2.5`
+has no replacement and falls back to the default. The deployment default model, and the Linear bot's
+default, are now `anthropic/claude-sonnet-5-5` (was Sonnet 4.6). The Slack and GitHub bots and the
+classifier default to `claude-haiku-5-5` (was Haiku 4.5), and Linear's `model:sonnet`, `model:opus`,
+and `model:haiku` labels point at the 5.5 models. This changes the model for every session,
+automation, and integration that has no explicit model.
+
+## November 26, 2026
+
+**The MCP server is hosted by the control plane.** Point your MCP client at `/mcp` with a personal
+access token instead of running the local server. See the
+[control plane README](packages/control-plane/README.md#hosted-mcp-server).
+
+**Sentry alert automations accept issue alert rule notifications.** See
+[Automations](docs/AUTOMATIONS.md).
+
+## November 25, 2026
+
+**Concurrent runs and time budget for automations.** A recurring schedule can allow up to 10 runs at
+once, and any automation can set its own time budget. See
+[Concurrent Runs](docs/AUTOMATIONS.md#concurrent-runs) and
+[Execution timeout](packages/docs/content/docs/automations/index.mdx#execution-timeout).
+
+**GitHub reviews cancel the previous review.** Starting a new review on a PR cancels that PR's
+in-flight review session. See [GitHub integration](docs/integrations/GITHUB.md).
+
+## November 24, 2026
+
+**Slack routing rules can start sessions with no repository.** A keyword rule under **Settings ›
+Integrations › Slack › Routing rules** can now target **No repository**, which starts an empty
+sandbox without cloning code, alongside repositories and environments. If one message matches rules
+for different targets, including **No repository**, the bot asks you to pick. MCP servers for these
+sessions must be available to sessions without a repository. See
+[Routing rules](docs/integrations/SLACK.md#routing-rules).
+
+**Cloudflare Workers deploy separately from Terraform.** Terraform now provisions the infrastructure
+and Worker scripts, and a new deploy step (`scripts/cloudflare-deploy`) uploads Worker code and
+configuration, applies D1 migrations, and deploys the web app when `WEB_PLATFORM=cloudflare`. Worker
+settings that were Terraform variables, such as `TEAMS_ENFORCEMENT` and `CLASSIFICATION_MODEL`, move
+to a `deploy.env` file. Existing deployments keep running; see
+[Upgrading from a single Terraform apply](terraform/README.md#upgrading-from-a-single-terraform-apply)
+and [Getting Started](docs/GETTING_STARTED.md).
+
+## November 23, 2026
+
+**Personal access tokens can start and steer sessions.** The MCP server gains `get_session`,
+`create_session`, and `send_prompt`. A token needs **Create sessions**, **Read sessions**, and
+**Collaborate in sessions** to start one, and **Collaborate in sessions** now always comes with
+**Read sessions**. A session snapshot read with a token omits sandbox editor, terminal, and tunnel
+URLs, and stopping, archiving, and pull request creation still refuse tokens. A session started or
+prompted this way runs in a sandbox as you, so treat transcripts as untrusted. See the
+[MCP server](packages/docs/content/docs/integrations/mcp-server.mdx) and
+[Access tokens](docs/AUTH.md).
+
+**MCP server secrets stay off the Claude command line.** Claude Agent sessions used to pass each MCP
+server's headers and environment, including bearer tokens, inline on the Claude CLI command, where
+any process in the sandbox could read them with `ps`. They now go in a file only the sandbox user
+can read.
+
+## November 19, 2026
+
+**Separate reviewer GitHub App.** Review submissions can use a second GitHub App with only **Pull
+requests: Read & write**, so a review can approve or request changes on PRs the main App opened,
+which GitHub does not allow the PR author to do. Set `GH_REVIEWER_APP_ID`,
+`GH_REVIEWER_APP_PRIVATE_KEY`, `GH_REVIEWER_APP_INSTALLATION_ID`, and `GH_REVIEWER_USERNAME`
+together, or leave all four empty. GitHub's re-request button on a PR the bot has reviewed also
+starts a fresh review. Requires D1 migration 0101. Where branch protection counts GitHub App
+approvals toward required reviews, keep a human-review requirement. See
+[Optional Separate Reviewer App](docs/integrations/GITHUB.md#optional-separate-reviewer-app).
+
+## November 18, 2026
+
+**GPT-6.2 Astra and Sol.** Both are available on OpenAI with low, medium, high, xhigh, and max
+reasoning effort, defaulting to medium. Astra is the most capable of the two, and Sol is the
+efficient everyday model.
+
+**A user's API key stays reachable when a connected account is used.** When a session uses a
+connected provider account, the sandbox gets no `OPENAI_API_KEY` or other provider key. An
+application your repository starts in the sandbox can now read a user-supplied key from
+`OPENINSPECT_USER_<KEY>`, such as `OPENINSPECT_USER_OPENAI_API_KEY`, a name no harness authenticates
+with. See [OpenAI Models](docs/OPENAI_MODELS.md).
+
+## November 17, 2026
+
+**EC2 sandbox provider.** Node-hosted control plane deployments, including the AWS bring-up, can run
+each session's sandbox as an EC2 instance in their own AWS account with `SANDBOX_PROVIDER=ec2`. An
+idle session's instance is stopped with its disk kept, and archiving terminates it. Preview URLs
+(code-server, the web terminal, VNC, and tunnel ports) are not supported yet, and the Cloudflare
+Terraform environment does not accept `ec2`. See
+[EC2 Sandbox Provider](docs/EC2_SANDBOX_PROVIDER.md).
+
+## November 13, 2026
+
+**MCP OAuth discovery keeps the resource's query.** Connecting a remote MCP server whose URL carries
+a query string that identifies a scoped resource now looks up its OAuth metadata with that query, so
+these servers no longer fail discovery.
+
 ## November 10, 2026
 
 **Gemini on OpenCode Zen and Go.** Gemini 4 Carbon, Gemini 4 Argon, and Gemini 3.8 Flash are
@@ -31,19 +388,19 @@ the model as not found.
 **Personal access tokens and an MCP server.** Issue tokens under **Settings › Access tokens** so
 local tools can call Open-Inspect as you. Each token expires, holds only the permissions you grant,
 and never exceeds your current role. The new `packages/mcp-server` uses a token to let Claude Code
-and other MCP clients work with sessions, automations, and skills. Requires D1 migration 0097. See
-the [MCP server README](packages/mcp-server/README.md).
+and other MCP clients work with sessions, automations, and skills. Requires D1 migration 0096. See
+the [MCP server](packages/docs/content/docs/integrations/mcp-server.mdx).
 
 **Access token policy.** Administrators can turn all tokens off, cap their lifetime, limit the
 permissions they may hold, and revoke any member's tokens under **Settings › Access token policy**.
-Requires the new `workspace.personal_access_tokens.manage` permission and D1 migration 0098.
+Requires the new `workspace.personal_access_tokens.manage` permission and D1 migration 0097.
 
 ## October 30, 2026
 
 **Managed MCP routing and personal OAuth.** Remote MCP servers can route through Open-Inspect so
 sandboxes never hold upstream credentials, and can use each user's own OAuth connection, set up
 under **Settings › Connections**. Personal servers work in OpenCode and Claude Agent sessions; Codex
-skips them with a warning. Requires D1 migration 0096; runtime generation 80 rebuilds prebuilt
+skips them with a warning. Requires D1 migration 0095; runtime generation 80 rebuilds prebuilt
 images. See [Personal MCP Connections](packages/control-plane/README.md#personal-mcp-connections).
 
 ## October 29, 2026
@@ -67,7 +424,7 @@ owner's login no longer fire on them. See
 
 **Sign-in allowlist in Settings.** Owners and Administrators can edit who may sign in under
 **Settings › Workspace access** without redeploying. These rules add to the deployment's `ALLOWED_*`
-rules and can't narrow them. Requires D1 migrations 0094 and 0095. See
+rules and can't narrow them. Requires D1 migrations 0093 and 0094. See
 [Sign-In Allowlist](docs/AUTH.md#sign-in-allowlist).
 
 **Session connections recover automatically.** Transient disconnects now retry without an attempt
@@ -161,14 +518,14 @@ through runtime heartbeats, and follow-up prompts resume the existing stopped se
 **One-shot scheduled automations.** A schedule automation can now **Run once** at a future date and
 time instead of following a cron expression. The automation stays enabled while its runs are active
 or retrying, then disables itself. To run a paused one-shot whose time has passed, give it a new
-future time and resume it. Pause or delete it to cancel a pending start. Requires D1 migration 0092.
+future time and resume it. Pause or delete it to cancel a pending start. Requires D1 migration 0091.
 
 **Launch retries for scheduled runs.** Schedule automations can set **Retries** (none by default, up
 to 5) to relaunch a run that failed before its prompt reached a session, for example during a D1
 stall. The first retry waits 2 minutes, and the wait doubles for each later attempt. Runs that fail
 after starting, configuration errors such as a model the harness can't run, and **Trigger Now** runs
 are never retried. A waiting run counts as active, and a run that uses up its retries counts as one
-failure toward auto-pause. Requires D1 migration 0091.
+failure toward auto-pause. Requires D1 migration 0090.
 
 **Review memories in bulk.** **Settings › Memories** and **Settings › Shared memories** can select
 up to 100 records and approve, reject, archive, or restore them in one action. Memories are never
@@ -299,8 +656,9 @@ them when a draft is marked ready without a new push. See
 
 **Classify on Amazon Bedrock.** The Slack and Linear target classifiers can call Claude through
 Amazon Bedrock. Set `classification_model` to `bedrock/<aws-region>/<inference-profile-id>` and
-`classification_bedrock_api_key`; no Anthropic key is needed. Coding sessions are unchanged. See
-[Classify on Amazon Bedrock](docs/GETTING_STARTED.md#classify-on-amazon-bedrock-optional).
+`classification_bedrock_api_key`; no Anthropic key is needed. Coding sessions are unchanged.
+(Removed in the December 5, 2026 release; see
+[Slack and Linear Classification](docs/GETTING_STARTED.md#slack-and-linear-classification).)
 
 **Slack model and target safeguards.** A new Slack request whose model has been disabled is refused
 with recovery steps in the thread instead of running on a different model, and App Home marks a
@@ -388,7 +746,7 @@ between sessions. Agents in both harnesses search, read, and propose memories. O
 written in a root session that has stayed private and owner-only become active immediately; all
 other agent writes wait for approval. Manage personal memories under **Settings > Memories** and
 repository and environment memories under **Settings > Shared memories**; each session's sidebar
-lists the memories it loaded. Requires D1 migration 0085 and a sandbox image rebuild. See
+lists the memories it loaded. Requires D1 migration 0084 and a sandbox image rebuild. See
 [Persistent session memory](docs/MEMORY.md).
 
 ## October 2, 2026
@@ -549,19 +907,6 @@ thinking controls from low through max.
 OpenCode, chosen in the composer and inherited by child sessions and automations. Claude Agent
 sessions can use a **connected Claude subscription** from Settings > Provider Accounts instead of an
 API key. See [Using the Claude Agent Harness](docs/CLAUDE_AGENT.md).
-
-**GLM 5.3 reasoning efforts.** GLM 5.3 through Z.AI Coding Plan now exposes the provider-supported
-low, high, and max reasoning efforts, matching GLM 5.3 Flash. Sessions, automations, and integration
-settings can select and persist them.
-
-## September 3, 2026
-
-**New Z.AI and OpenCode models.** Adds GLM 5.3 Flash through Z.AI Coding Plan and OpenCode Go, Muse
-Spark 1.3 and DeepSeek V4 Flash variants through OpenCode, and Big Pickle through OpenCode Zen.
-Their provider-specific reasoning efforts are available in sessions, automations, and integration
-settings. Sandbox images now pin OpenCode 1.18.23 and rebuild existing runtimes so Z.AI Coding Plan
-recognizes GLM 5.3 Flash. The sandbox runtime registers `ZHIPU_API_KEY` under OpenCode's
-`zai-coding-plan` auth identity. Missing Z.AI credentials are rejected before sandbox provisioning.
 
 ## September 1, 2026
 

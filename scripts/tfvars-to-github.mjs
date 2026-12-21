@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ENV_DIR = join(ROOT, "terraform/environments/production");
-const WORKFLOW = join(ROOT, ".github/workflows/terraform.yml");
+const WORKFLOW = join(ROOT, ".github/workflows/terraform-cloudflare.yml");
 
 // ---------------------------------------------------------------------------
 // Parsing

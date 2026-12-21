@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -45,7 +45,9 @@ jobs:
         run: |
           # Protect inputs inside otherwise unrelated directories first.
           # npm ci installs all workspaces; the image copies sandbox JSON and
-          # migrations, and the driver/fake Modal live under test/smoke.
+          # migrations, and the driver/fake Modal live under test/smoke. The
+          # smoke's Owner login is seeded with the shared browser-session
+          # test support.
           required_inputs=(
             ':(glob)packages/*/package.json'
             ':(glob)packages/*/package-lock.json'
@@ -54,6 +56,7 @@ jobs:
             ':(glob)packages/sandbox-runtime/src/sandbox_runtime/*.json'
             terraform/d1/migrations
             packages/control-plane/test/smoke
+            packages/control-plane/test/support
           )
           # These are not built or executed by this smoke. Keep this list in
           # sync with Dockerfile COPYs, .dockerignore and compose-smoke.sh.
@@ -83,8 +86,12 @@ jobs:
             ':(exclude).github/workflows/ci.yml'
             ':(exclude).github/workflows/ci-python.yml'
             ':(exclude).github/workflows/deploy-web.yml'
-            ':(exclude).github/workflows/terraform.yml'
-            ':(exclude)eslint.config.js'
+            ':(exclude,glob).github/workflows/terraform-*.yml'
+            ':(exclude).github/workflows/deploy-cloudflare.yml'
+            ':(exclude).github/workflows/deploy-production.yml'
+            ':(exclude).github/workflows/deploy-staging.yml'
+            ':(exclude)oxlint.config.ts'
+            ':(exclude,glob)scripts/oxlint/**'
             ':(exclude)knip.json'
             ':(exclude)ruff.toml'
             ':(exclude).prettierrc'
@@ -97,7 +104,7 @@ jobs:
             ':(exclude)scripts/cf-logs.ts'
             ':(exclude)scripts/check-aws-stack.sh'
             ':(exclude)scripts/d1-migrate.sh'
-            ':(exclude)scripts/wrangler-secrets.sh'
+            ':(exclude)scripts/cloudflare-deploy'
           )
           # Unknown paths and unavailable comparisons run smoke. No rename
           # detection: moving an input into an unrelated directory must run it.
@@ -111,7 +118,7 @@ jobs:
 
       - name: Setup Node.js
         if: steps.changes.outputs.run == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version-file: .nvmrc
           cache: "npm"
@@ -134,7 +141,7 @@ jobs:
 
       - name: Upload container logs
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: compose-smoke-logs
           path: smoke-logs/

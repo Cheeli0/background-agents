@@ -41,7 +41,7 @@ the artifact is a Modal image built on the VM backend. Images built under `modal
 `modal-vm` sessions. Boat's artifact has its own allowance and snapshot rules — see
 [Boat prebuilds](#boat-prebuilds).
 
-Daytona additionally requires an operator to open admission (`daytona_prebuilds_enabled`, default
+Daytona additionally requires an operator to open admission (`DAYTONA_PREBUILDS_ENABLED`, default
 off) — see [Daytona prebuilds](#daytona-prebuilds) below. While admission is closed the settings
 controls stay visible and say so, and nothing starts a build. Read every "triggers a build"
 statement below as conditional on admission when the deployment is on Daytona: enabling a
@@ -284,8 +284,8 @@ boot marker explicitly rather than relying on absence.
 
 ### Admission
 
-`daytona_prebuilds_enabled` (Terraform) / `DAYTONA_PREBUILDS_ENABLED` (env) admits **new** Daytona
-build work. Default off. It gates exactly two things:
+`DAYTONA_PREBUILDS_ENABLED` (a deploy setting on Cloudflare, an environment variable elsewhere)
+admits **new** Daytona build work. Default off. It gates exactly two things:
 
 - starting a build — manual rebuild, save hook, and the reconciliation cron alike
 - selecting a prebuilt image for a fresh session
@@ -446,8 +446,11 @@ scopes, or on the environment's row in **Settings > Environments**. Common cause
 
 - **Setup script errors** — A `.openinspect/setup.sh` is failing. Test it locally or check the
   script for commands that might not work in the sandbox environment (Debian Linux with Node.js,
-  Python, and common dev tools). For environment builds, the error names which repository's script
-  failed.
+  Python, and common dev tools). The error names the repository whose script failed and ends with
+  the last lines the script printed. Values of environment variables whose names look like
+  credentials are masked; anything else the script prints is visible to people who can see the build
+  status, so do not print secrets. A script that redirects its own output to a file must print the
+  useful part to stdout before it exits.
 - **Timeout** — Builds have a 30-minute limit by default. If your setup takes longer, look for ways
   to optimize it (e.g., use faster package managers, reduce dependencies). Environment builds run
   one setup script per repository, so large environments approach the limit sooner. The timeout is

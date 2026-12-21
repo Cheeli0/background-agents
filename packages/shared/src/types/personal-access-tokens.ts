@@ -116,6 +116,72 @@ export function isPersonalAccessTokenGrantable(
   return PERSONAL_ACCESS_TOKEN_GRANTABILITY[permission] === "grantable";
 }
 
+/**
+ * Whether each grantable permission only reads. Exhaustive, so making a permission grantable does
+ * not compile until someone decides which it is. A grant of reads alone can change nothing: it is
+ * the read-only choice when issuing a token, and what an MCP client signing in with OAuth is
+ * granted unless the user chooses more.
+ */
+export const PERSONAL_ACCESS_TOKEN_PERMISSION_ACCESS = {
+  "analytics.read": "read",
+  "automations.create": "write",
+  "automations.manage.any": "write",
+  "automations.manage.own": "write",
+  "automations.read": "read",
+  "automations.trigger.any": "write",
+  "automations.trigger.own": "write",
+  "environments.read": "read",
+  "environments.use": "write",
+  "image_builds.read": "read",
+  "integrations.read": "read",
+  "mcp_servers.read": "read",
+  "memories.manage_own": "write",
+  "provider_accounts.read": "read",
+  "repositories.read": "read",
+  "repositories.use": "write",
+  "sessions.bulk_archive": "write",
+  "sessions.collaborate": "write",
+  "sessions.create": "write",
+  "sessions.delete": "write",
+  "sessions.export": "read",
+  "sessions.lifecycle": "write",
+  "sessions.read": "read",
+  "sessions.sandbox_access": "write",
+  "skill_profiles.manage_own": "write",
+  "skills.manage": "write",
+  "skills.read": "read",
+  "workspace.audit.read": "read",
+  "workspace.members.read": "read",
+  "workspace.roles.read": "read",
+} as const satisfies Record<PersonalAccessTokenGrantablePermission, "read" | "write">;
+
+/** Whether a permission is grantable and only reads. */
+export function isPersonalAccessTokenReadOnlyPermission(
+  permission: PermissionId
+): permission is PersonalAccessTokenGrantablePermission {
+  return (
+    isPersonalAccessTokenGrantable(permission) &&
+    PERSONAL_ACCESS_TOKEN_PERMISSION_ACCESS[permission] === "read"
+  );
+}
+
+/**
+ * What handing work off to sessions takes: reading, starting, and prompting sessions on the
+ * repositories and environments one may use, and listing them to choose from. The consent page's
+ * second choice, and what a step-up for finding where a session can start also asks for, so one
+ * sign-in covers finding a target and starting the session.
+ */
+export const PERSONAL_ACCESS_TOKEN_HAND_OFF_PERMISSIONS: readonly PersonalAccessTokenGrantablePermission[] =
+  [
+    "sessions.read",
+    "sessions.create",
+    "sessions.collaborate",
+    "repositories.read",
+    "repositories.use",
+    "environments.read",
+    "environments.use",
+  ];
+
 /** Every permission a token may be granted, in registry order. */
 export const PERSONAL_ACCESS_TOKEN_GRANTABLE_PERMISSIONS: readonly PersonalAccessTokenGrantablePermission[] =
   PERMISSION_IDS.filter(isPersonalAccessTokenGrantable);
@@ -126,10 +192,18 @@ export const PERSONAL_ACCESS_TOKEN_GRANTABLE_PERMISSIONS: readonly PersonalAcces
  * Every route a token can manage skills through answers with skill or repository content, which
  * `skills.read` governs. A role may separate the two, but a token may not: one granted only
  * `skills.manage` would read what its grant deliberately left out.
+ *
+ * Collaborating on a session, and stopping, archiving, or renaming one, are admitted only past
+ * its read check, so `sessions.collaborate` or `sessions.lifecycle` without `sessions.read` would
+ * act on some sessions and be refused on others (team-owned and private ones, even under legacy
+ * enforcement, and every session under enforced teams). Requiring both makes the grant mean one
+ * thing.
  */
 export const PERSONAL_ACCESS_TOKEN_GRANT_PREREQUISITES: Partial<
   Record<PersonalAccessTokenGrantablePermission, readonly PersonalAccessTokenGrantablePermission[]>
 > = {
+  "sessions.collaborate": ["sessions.read"],
+  "sessions.lifecycle": ["sessions.read"],
   "skills.manage": ["skills.read"],
 };
 
@@ -149,6 +223,17 @@ export function unmetGrantPrerequisite(
     if (requires) return { permission, requires };
   }
   return null;
+}
+
+/** `permissions` plus the prerequisites each of them needs, in registry order. */
+export function withGrantPrerequisites<Permission extends PermissionId>(
+  permissions: readonly Permission[]
+): PermissionId[] {
+  const present = new Set<PermissionId>(permissions);
+  for (const permission of permissions) {
+    for (const prerequisite of prerequisitesOf(permission)) present.add(prerequisite);
+  }
+  return PERMISSION_IDS.filter((permission) => present.has(permission));
 }
 
 /** `permissions` less every permission whose prerequisites are not also present. */
@@ -187,13 +272,23 @@ export const personalAccessTokenSchema = z.strictObject({
   createdAt: z.number(),
   lastUsedAt: z.number().nullable(),
   expiresAt: z.number(),
+  /**
+   * The app the token was issued to by signing in with OAuth, named by its client ID metadata
+   * document URL (see oauthClientHost); null for a token made in Settings. Read as null from a
+   * control plane that predates it, so a newer web app still lists tokens while the two deploy.
+   */
+  oauthClientId: z.string().nullable().default(null),
 });
 export type PersonalAccessToken = z.infer<typeof personalAccessTokenSchema>;
 
-/** A creation response. `token` is present here and nowhere else; no later read returns it. */
-export const createdPersonalAccessTokenSchema = personalAccessTokenSchema.extend({
-  token: z.string(),
-});
+/**
+ * A creation response. `token` is present here and nowhere else; no later read returns it. A token
+ * created here is never issued to an app, so the response leaves `oauthClientId` out, which also
+ * keeps it readable by a web app that predates the field: losing this response loses the secret.
+ */
+export const createdPersonalAccessTokenSchema = personalAccessTokenSchema
+  .omit({ oauthClientId: true })
+  .extend({ token: z.string() });
 export type CreatedPersonalAccessToken = z.infer<typeof createdPersonalAccessTokenSchema>;
 
 export const createPersonalAccessTokenRequestSchema = z.strictObject({
@@ -217,6 +312,81 @@ export type ListPersonalAccessTokensResponse = z.infer<
 >;
 
 /**
+ * The apps members may sign in to with OAuth when none are configured: Claude's hosted apps
+ * (claude.ai, Desktop, mobile) and Claude Code, by the URLs of their client ID metadata documents.
+ */
+export const DEFAULT_OAUTH_CLIENT_IDS: readonly string[] = [
+  "https://claude.ai/oauth/mcp-oauth-client-metadata",
+  "https://claude.ai/oauth/claude-code-client-metadata",
+];
+
+/** Most apps the API policy may list as able to sign in with OAuth. */
+export const OAUTH_CLIENT_IDS_MAX = 20;
+
+const OAUTH_CLIENT_ID_MAX_LENGTH = 2048;
+
+/** Host suffixes that name a machine on a private network rather than a public site. */
+const PRIVATE_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa"];
+
+/**
+ * Whether a hostname names a public site: not an IP address, not a single-label name, and not a
+ * private-network name. The control plane fetches a listed client's document, so a listed URL must
+ * not point it at its own network.
+ */
+function isPublicHostname(hostname: string): boolean {
+  if (hostname.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return false;
+  if (!hostname.includes(".") || hostname === "localhost") return false;
+  return !PRIVATE_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
+/**
+ * Whether a string can name an OAuth client by its client ID metadata document: an HTTPS URL on a
+ * public hostname with a path, no fragment, no credentials, and no dot segments, written exactly as
+ * a URL parser would write it back, so a client ID compares by plain string equality.
+ */
+export function isOAuthClientIdUrl(value: string): boolean {
+  if (value.length > OAUTH_CLIENT_ID_MAX_LENGTH) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.href === value &&
+    url.pathname !== "/" &&
+    url.hash === "" &&
+    !value.includes("#") &&
+    url.username === "" &&
+    url.password === "" &&
+    isPublicHostname(url.hostname) &&
+    !/\/\.{1,2}(\/|$)/.test(url.pathname)
+  );
+}
+
+/**
+ * The host serving an app's client ID metadata document: how consent and token lists name the app,
+ * rather than the name its document gives itself. The id itself when it is not a URL.
+ */
+export function oauthClientHost(clientId: string): string {
+  try {
+    return new URL(clientId).host;
+  } catch {
+    return clientId;
+  }
+}
+
+const oauthClientIdsSchema = z
+  .array(
+    z.string().refine(isOAuthClientIdUrl, {
+      message: "An app is named by the HTTPS URL of its client ID metadata document",
+    })
+  )
+  .max(OAUTH_CLIENT_IDS_MAX)
+  .refine((ids) => new Set(ids).size === ids.length, { message: "An app is listed twice" });
+
+/**
  * The workspace's rules for personal access tokens, set by holders of
  * `workspace.personal_access_tokens.manage`. They apply to existing tokens at once, not only to new
  * ones: disabling refuses every token, a lower lifetime cap expires older tokens early, and a
@@ -224,6 +394,24 @@ export type ListPersonalAccessTokensResponse = z.infer<
  */
 export const personalAccessTokenPolicySchema = z.strictObject({
   enabled: z.boolean(),
+  /**
+   * Whether the hosted MCP server at `/mcp` serves requests. Tokens still work against the API
+   * directly when it is off. Optional on a write, where omitting it keeps the stored value, so a
+   * client that predates it cannot turn it back on by saving the rest of the policy.
+   */
+  mcpEnabled: z.boolean().optional(),
+  /**
+   * Whether apps may sign in with OAuth, which issues them tokens. Independent of `mcpEnabled`:
+   * an app may sign in to use the API without MCP. MCP clients sign in with it, though, so it is
+   * on whenever MCP clients are allowed (see personalAccessTokenOAuthSignInEnabled). Optional on a
+   * write, like `mcpEnabled`.
+   */
+  oauthEnabled: z.boolean().optional(),
+  /**
+   * The apps members may sign in to with OAuth, each named by its client ID metadata document URL.
+   * Null: DEFAULT_OAUTH_CLIENT_IDS. Optional on a write, like `mcpEnabled`.
+   */
+  oauthClientIds: oauthClientIdsSchema.nullable().optional(),
   /** Days a token may live, counted from issue. Null: PERSONAL_ACCESS_TOKEN_MAX_LIFETIME_DAYS. */
   maxLifetimeDays: z
     .number()
@@ -238,6 +426,9 @@ export type PersonalAccessTokenPolicy = z.infer<typeof personalAccessTokenPolicy
 
 /** The policy as administrators edit it: the rules plus the revision an update must name. */
 export const personalAccessTokenPolicySnapshotSchema = personalAccessTokenPolicySchema.extend({
+  mcpEnabled: z.boolean(),
+  oauthEnabled: z.boolean(),
+  oauthClientIds: oauthClientIdsSchema.nullable(),
   revision: z.number().int().nonnegative(),
   updatedAt: z.number().nullable(),
   updatedByUserId: z.string().nullable(),
@@ -249,6 +440,21 @@ export type PersonalAccessTokenPolicySnapshot = z.infer<
 /** The longest lifetime, in days, the policy allows a token. */
 export function personalAccessTokenMaxLifetimeDays(policy: PersonalAccessTokenPolicy): number {
   return policy.maxLifetimeDays ?? PERSONAL_ACCESS_TOKEN_MAX_LIFETIME_DAYS;
+}
+
+/**
+ * Whether the policy lets apps sign in with OAuth: tokens are on, and OAuth sign-in is allowed or
+ * MCP clients are, since they sign in with it. A field the policy omits counts as on.
+ */
+export function personalAccessTokenOAuthSignInEnabled(policy: PersonalAccessTokenPolicy): boolean {
+  return policy.enabled && (policy.oauthEnabled !== false || policy.mcpEnabled !== false);
+}
+
+/** The apps the policy lets members sign in to with OAuth. */
+export function personalAccessTokenOAuthClientIds(
+  policy: PersonalAccessTokenPolicy
+): readonly string[] {
+  return policy.oauthClientIds ?? DEFAULT_OAUTH_CLIENT_IDS;
 }
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

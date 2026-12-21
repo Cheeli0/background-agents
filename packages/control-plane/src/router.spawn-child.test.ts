@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessId } from "@open-inspect/shared/harnesses";
 import type { SessionVisibility } from "@open-inspect/shared/types/teams";
@@ -16,6 +17,21 @@ import { TeamStore } from "./db/teams";
 import { resolveRepoOrError } from "./routes/shared";
 import type * as SharedRoutes from "./routes/shared";
 import { SessionInternalPaths } from "./session/contracts";
+
+// Every provider counts as connected unless a test says otherwise.
+const connectionStatusMocks = vi.hoisted(() => ({
+  getProviderConnections: vi.fn(async () =>
+    (await import("@open-inspect/shared/model-providers")).MODEL_PROVIDERS.map((provider) => ({
+      id: provider.id,
+      apiKey: true,
+      subscription: false,
+    }))
+  ),
+}));
+vi.mock("./model-providers/connection-status", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getProviderConnections: connectionStatusMocks.getProviderConnections,
+}));
 
 const modelPreferenceMocks = vi.hoisted(() => ({ getEnabledModels: vi.fn() }));
 
@@ -101,7 +117,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     repoName: "web-app",
     repoId: 12345,
     harness: "opencode",
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoningEffort: null,
     sandboxTimeoutMs: 14_400_000,
     baseBranch: "main",
@@ -135,7 +151,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
       environmentId,
     }),
     getSpawnDepth: vi.fn().mockResolvedValue(0),
-    getCompleteProviderAuth: vi.fn().mockResolvedValue(parentProviderAuth),
+    getProviderAuth: vi.fn().mockResolvedValue(parentProviderAuth),
     countTotalChildren: vi.fn().mockResolvedValue(0),
     acquireChildAdmissionLease: vi.fn().mockResolvedValue({
       token: "lease-token",
@@ -153,7 +169,10 @@ describe("handleSpawnChild prompt enqueue handling", () => {
       new Map([["team_alpha", "member"]])
     );
     environmentMocks.getById.mockResolvedValue({ id: "env_parent", owner_team_id: null });
-    vi.mocked(getEffectiveEnabledModels).mockResolvedValue(["anthropic/claude-sonnet-5-5"]);
+    vi.mocked(getEffectiveEnabledModels).mockResolvedValue([
+      TEST_MODELS.default,
+      TEST_MODELS.reasoning,
+    ]);
     integrationSettingsMocks.resolveCodeServerEnabled.mockResolvedValue(false);
     integrationSettingsMocks.resolveVncEnabled.mockResolvedValue(false);
     integrationSettingsMocks.resolveSandboxSettings.mockResolvedValue({});
@@ -170,7 +189,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     const response = await makeRequest(env);
 
     expect(response.status).toBe(201);
-    expect(store.getCompleteProviderAuth).toHaveBeenCalledWith(parentId);
+    expect(store.getProviderAuth).toHaveBeenCalledWith(parentId);
     expect(store.create).toHaveBeenCalledWith(
       expect.objectContaining({
         providerAuth: [
@@ -194,7 +213,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
 
   it("rejects a child whose model needs an auth mode the harness cannot select", async () => {
     const store = makeStore();
-    store.getCompleteProviderAuth.mockResolvedValue([
+    store.getProviderAuth.mockResolvedValue([
       ...parentProviderAuth,
       {
         provider: "anthropic",
@@ -206,7 +225,8 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
-    const { env } = makeSuccessfulEnv(spawnContext);
+    vi.mocked(getEffectiveEnabledModels).mockResolvedValue(["anthropic/claude-sonnet-5-5"]);
+    const { env } = makeSuccessfulEnv({ ...spawnContext, model: "anthropic/claude-sonnet-5-5" });
 
     const response = await makeRequest(env);
 
@@ -219,7 +239,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
 
   it("fails closed when the parent D1 provider auth snapshot is unavailable", async () => {
     const store = makeStore();
-    store.getCompleteProviderAuth.mockRejectedValue(new Error("D1 unavailable"));
+    store.getProviderAuth.mockRejectedValue(new Error("D1 unavailable"));
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -396,8 +416,8 @@ describe("handleSpawnChild prompt enqueue handling", () => {
       return store as never;
     });
     vi.mocked(getEffectiveEnabledModels).mockResolvedValue([
-      "anthropic/claude-sonnet-5-5",
-      "openai/gpt-6-luna",
+      TEST_MODELS.default,
+      TEST_MODELS.codex,
     ]);
     const { env, childStub } = makeSuccessfulEnv({
       ...spawnContext,
@@ -410,14 +430,14 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     expect(store.create).toHaveBeenCalledWith(
       expect.objectContaining({
         harness: "codex",
-        model: "openai/gpt-6-luna",
-        reasoningEffort: "max",
+        model: TEST_MODELS.codex,
+        reasoningEffort: "low",
       })
     );
     await expect(getInitBody(childStub)).resolves.toMatchObject({
       harness: "codex",
-      model: "openai/gpt-6-luna",
-      reasoningEffort: "max",
+      model: TEST_MODELS.codex,
+      reasoningEffort: "low",
     });
     expect(getEffectiveEnabledModels).toHaveBeenCalledOnce();
   });
@@ -494,7 +514,11 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
-    const { env, childStub } = makeSuccessfulEnv({ ...spawnContext, reasoningEffort: "high" });
+    const { env, childStub } = makeSuccessfulEnv({
+      ...spawnContext,
+      model: TEST_MODELS.reasoning,
+      reasoningEffort: "high",
+    });
 
     const response = await makeRequest(env);
 
@@ -507,7 +531,11 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
-    const { env, childStub } = makeSuccessfulEnv({ ...spawnContext, reasoningEffort: "high" });
+    const { env, childStub } = makeSuccessfulEnv({
+      ...spawnContext,
+      model: TEST_MODELS.reasoning,
+      reasoningEffort: "high",
+    });
 
     const response = await makeRequest(env, {
       title: "Child task",
@@ -524,10 +552,9 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
-    vi.mocked(getEffectiveEnabledModels).mockResolvedValue(["anthropic/claude-haiku-4-5"]);
     const { env, childStub } = makeSuccessfulEnv({
       ...spawnContext,
-      model: "anthropic/claude-haiku-4-5",
+      model: TEST_MODELS.reasoning,
       reasoningEffort: "high",
     });
 
@@ -539,8 +566,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({
-      error:
-        'Invalid reasoning effort "xhigh" for model "anthropic/claude-haiku-4-5". Valid efforts: high, max',
+      error: `Invalid reasoning effort "xhigh" for model "${TEST_MODELS.reasoning}". Valid efforts: low, high`,
     });
     expect(childStub.fetch).not.toHaveBeenCalled();
   });

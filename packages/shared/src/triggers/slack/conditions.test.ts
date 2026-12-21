@@ -99,11 +99,11 @@ describe("text_match condition", () => {
     ).toBe(false);
   });
 
-  it("passes through (true) for non-slack events", () => {
+  it("passes through (true) for events from sources without text", () => {
     expect(
       matchesConditions(
         [{ type: "text_match", operator: "contains", value: { pattern: "deploy" } }],
-        buildMockEvent("github"),
+        buildMockEvent("webhook"),
         conditionRegistry
       )
     ).toBe(true);

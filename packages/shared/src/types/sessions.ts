@@ -2,6 +2,7 @@ import { harnessIdSchema, type HarnessId } from "../harnesses";
 import { z } from "zod";
 import { resolvedSessionAttachmentsSchema } from "./session-attachments";
 import { eventResponseSchema } from "./sandbox-events";
+import { messageSourceSchema } from "./message-source";
 import { sessionListRepositorySchema, type SessionListRepository } from "./repositories";
 import type { PullRequestLifecycleState } from "./artifacts";
 import type { SessionCapabilities } from "./session-access";
@@ -52,16 +53,7 @@ export type SandboxStatus = z.infer<typeof sandboxStatusSchema>;
 export const messageStatusSchema = z.enum(["pending", "processing", "completed", "failed"]);
 export type MessageStatus = z.infer<typeof messageStatusSchema>;
 
-export const messageSourceSchema = z.enum([
-  "web",
-  "slack",
-  "linear",
-  "extension",
-  "github",
-  "automation",
-  "agent",
-]);
-export type MessageSource = z.infer<typeof messageSourceSchema>;
+export { messageSourceSchema, type MessageSource } from "./message-source";
 
 export type ParticipantRole = "owner" | "member";
 
@@ -272,6 +264,16 @@ export interface Session {
   readState?: SessionReadState;
 }
 
+/** A queued prompt delivered in another message's turn, merged behind it. */
+export const batchedSessionMessageSchema = z.object({
+  id: z.string(),
+  authorId: z.string(),
+  content: z.string(),
+  attachments: resolvedSessionAttachmentsSchema.nullable(),
+  createdAt: z.number(),
+});
+export type BatchedSessionMessage = z.infer<typeof batchedSessionMessageSchema>;
+
 export const sessionMessageSchema = z.object({
   id: z.string(),
   authorId: z.string(),
@@ -282,6 +284,11 @@ export const sessionMessageSchema = z.object({
   createdAt: z.number(),
   startedAt: z.number().nullable(),
   completedAt: z.number().nullable(),
+  /**
+   * The other queued prompts merged into this message's turn, in queue order. They
+   * share its status and timing; absent when the turn delivered this message alone.
+   */
+  batchedMessages: z.array(batchedSessionMessageSchema).optional(),
 });
 export type SessionMessage = z.infer<typeof sessionMessageSchema>;
 

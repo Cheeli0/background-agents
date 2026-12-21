@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { sessionBudgetUpdateSchema } from "@open-inspect/shared/types/session-api";
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 
@@ -9,6 +10,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     "Cache-Control": "private, no-store",
   });
   if (rejection) return rejection;
+  const mediaTypeRejection = enforceJsonBodyContentType(request);
+  if (mediaTypeRejection) return mediaTypeRejection;
 
   try {
     const parsed = sessionBudgetUpdateSchema.safeParse(await request.json());

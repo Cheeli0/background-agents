@@ -487,6 +487,61 @@ describe("Home", () => {
     expect(screen.queryByText("build agent")).not.toBeInTheDocument();
   });
 
+  it("opens a new-session link with its repository and prompt filled in, without sending", async () => {
+    mocks.reposValue = [
+      repo,
+      {
+        id: 2,
+        fullName: "open-inspect/docs",
+        owner: "open-inspect",
+        name: "docs",
+        description: null,
+        private: false,
+        defaultBranch: "main",
+      },
+    ];
+    window.history.replaceState(
+      null,
+      "",
+      "/?repository=open-inspect%2Fdocs&source=runbook&prompt=Fix+the+warning"
+    );
+    render(<Home />);
+
+    await screen.findByRole("button", { name: /docs/i });
+    expect(screen.getByPlaceholderText("What do you want to build?")).toHaveValue(
+      "Fix the warning"
+    );
+    expect(window.location.search).toBe("");
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalledWith("/api/sessions", expect.anything());
+  });
+
+  it("replaces a stored draft from a new-session link and offers to restore it", async () => {
+    const { unmount } = render(<Home />);
+    fireEvent.change(screen.getByPlaceholderText("What do you want to build?"), {
+      target: { value: "My unsent draft" },
+    });
+    unmount();
+    window.history.replaceState(null, "", "/?prompt=Fix+the+warning");
+
+    render(<Home />);
+
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("What do you want to build?")).toHaveValue(
+        "Fix the warning"
+      )
+    );
+    expect(mocks.toast).toHaveBeenCalledWith(
+      "Replaced your unsent draft",
+      expect.objectContaining({ action: expect.objectContaining({ label: "Restore" }) })
+    );
+    const [, options] = mocks.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    act(() => options.action.onClick());
+    expect(screen.getByPlaceholderText("What do you want to build?")).toHaveValue(
+      "My unsent draft"
+    );
+  });
+
   it("falls back to the repo default on a malformed stored value", async () => {
     localStorage.setItem("open-inspect-last-selected-repo", "env:");
     render(<Home />);
@@ -771,6 +826,67 @@ describe("Home", () => {
     await waitFor(() =>
       expect(sessionCreateBody()).toMatchObject({ harness: "claude", model: DEFAULT_MODEL })
     );
+  });
+
+  describe("credential-aware agent and authentication controls", () => {
+    const apiKeyOnly = (
+      id: "anthropic" | "openai"
+    ): (typeof mocks.modelProvidersValue)[number] => ({
+      id,
+      subscription: { connected: false, accounts: 0 },
+      apiKey: { configured: true },
+    });
+    const disconnected = (
+      id: "anthropic" | "openai"
+    ): (typeof mocks.modelProvidersValue)[number] => ({
+      id,
+      subscription: { connected: false, accounts: 0 },
+      apiKey: { configured: false },
+    });
+
+    it("hides agents that no connected credential can serve", async () => {
+      mocks.modelProvidersValue = [apiKeyOnly("anthropic"), disconnected("openai")];
+      render(<Home />);
+      const trigger = await screen.findByRole("button", { name: /Agent, model and effort/ });
+      expect(trigger).toHaveAttribute("data-available-harnesses", "opencode,claude");
+    });
+
+    it("falls back to the first available agent without overwriting the stored choice", async () => {
+      mocks.modelProvidersValue = [apiKeyOnly("anthropic"), disconnected("openai")];
+      localStorage.setItem("open-inspect-last-selected-harness", "codex");
+      render(<Home />);
+      expect(
+        await screen.findByRole("button", { name: "Agent, model and effort: opencode" })
+      ).toBeInTheDocument();
+      expect(localStorage.getItem("open-inspect-last-selected-harness")).toBe("codex");
+    });
+
+    it("explains when no agent can run and links to Model Providers", async () => {
+      mocks.modelProvidersValue = [disconnected("anthropic"), disconnected("openai")];
+      render(<Home />);
+      const link = await screen.findByRole("link", { name: /Model Providers/ });
+      expect(link).toHaveAttribute("href", "/settings?tab=model-providers");
+    });
+
+    it("hides the provider authentication control when there is nothing to choose", async () => {
+      mocks.modelProvidersValue = [apiKeyOnly("anthropic")];
+      mocks.providerAccountsValue = [activeAnthropicAccount("c".repeat(32))];
+      localStorage.setItem("open-inspect-last-selected-harness", "opencode");
+      const { unmount } = render(<Home />);
+      // OpenCode can only use the Anthropic API key: one option.
+      await screen.findByRole("button", { name: /Agent, model and effort/ });
+      expect(
+        screen.queryByRole("button", { name: /Anthropic authentication options/ })
+      ).not.toBeInTheDocument();
+      unmount();
+
+      localStorage.setItem("open-inspect-last-selected-harness", "claude");
+      render(<Home />);
+      // Claude Agent can use the subscription and the key: two options.
+      expect(
+        await screen.findByRole("button", { name: /Anthropic authentication options/ })
+      ).toBeInTheDocument();
+    });
   });
 
   it("persists a harness choice and re-warms the draft session with it", async () => {

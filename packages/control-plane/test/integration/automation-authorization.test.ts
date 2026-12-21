@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AutomationStore, type AutomationRow } from "../../src/db/automation-store";
@@ -24,7 +25,7 @@ function automation(id: string, userId: string): AutomationRow {
     event_type: null,
     trigger_config: null,
     trigger_auth_data: null,
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoning_effort: null,
     enabled: 1,
     next_run_at: null,
@@ -225,7 +226,14 @@ describe("automation router authorization", () => {
       code: "target_team_missing_grant",
       repository: "acme/api",
     });
-    expect(await store.getById(row.id)).toEqual({ ...row, max_retries: 0 });
+    expect(await store.getById(row.id)).toEqual({
+      ...row,
+      max_retries: 0,
+      sandbox_timeout_ms: null,
+      max_concurrent_runs: 1,
+      cancel_in_progress: 0,
+      commit_status_context: null,
+    });
     expect(
       (await store.getEnvironmentsForAutomation(row.id)).map((member) => member.environment_id)
     ).toEqual(["env_original"]);

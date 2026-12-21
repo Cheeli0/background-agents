@@ -56,9 +56,25 @@ test("viewer is isolated, read-only and denied by the BFF; logout stays revoked"
     ).toHaveCount(0);
     expect(
       (
-        await viewer.request.post(`${webOrigin}/api/sessions`, { data: { name: "Forbidden" } })
+        await viewer.request.post(`${webOrigin}/api/sessions`, {
+          headers: { "Sec-Fetch-Site": "same-origin" },
+          data: { name: "Forbidden" },
+        })
       ).status()
     ).toBe(403);
+    const sameSiteRequest = await page.request.post(`${webOrigin}/api/sessions`, {
+      headers: { "Sec-Fetch-Site": "same-site" },
+      data: { repoOwner: "preview-org", repoName: "preview-app" },
+    });
+    expect(sameSiteRequest.status()).toBe(403);
+    expect(await sameSiteRequest.json()).toEqual({
+      error: "Same-origin Fetch Metadata is required",
+    });
+    const textPlainRequest = await page.request.post(`${webOrigin}/api/sessions`, {
+      headers: { "Sec-Fetch-Site": "same-origin", "Content-Type": "text/plain" },
+      data: JSON.stringify({ repoOwner: "preview-org", repoName: "preview-app" }),
+    });
+    expect(textPlainRequest.status()).toBe(415);
     const member = await (await page.request.get(`${webOrigin}/api/auth/get-session`)).json();
     const reader = await (await viewer.request.get(`${webOrigin}/api/auth/get-session`)).json();
     expect(member.user.id).toBe(userIds.member);
@@ -101,7 +117,10 @@ test("a person's own browser signs in, switches and signs back in with sign-in l
     await expect(page.getByRole("button", { name: "Signed in as Preview viewer" })).toBeVisible();
     expect(
       (
-        await person.request.post(`${webOrigin}/api/sessions`, { data: { name: "Forbidden" } })
+        await person.request.post(`${webOrigin}/api/sessions`, {
+          headers: { "Sec-Fetch-Site": "same-origin" },
+          data: { name: "Forbidden" },
+        })
       ).status()
     ).toBe(403);
     await page.goto(signInLinks.anonymous);

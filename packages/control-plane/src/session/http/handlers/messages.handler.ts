@@ -1,6 +1,6 @@
 import type { Logger } from "../../../logger";
 import { eventTypeSchema } from "@open-inspect/shared/types/sandbox-events";
-import { messageStatusSchema } from "@open-inspect/shared/types/sessions";
+import { messageSourceSchema, messageStatusSchema } from "@open-inspect/shared/types/sessions";
 import { promptValidationError } from "@open-inspect/shared/types/prompts";
 import {
   enqueuePromptRequestSchema,
@@ -18,7 +18,7 @@ import {
 import {
   BudgetExhaustedError,
   PromptQueueFullError,
-  HarnessModelIncompatibleError,
+  PromptModelRefusedError,
   PromptRequestConflictError,
   SessionNotPromptableError,
   SandboxPromptBlockedError,
@@ -64,9 +64,11 @@ export class MessagesHandler {
       if (error instanceof PromptQueueFullError) {
         return Response.json({ error: error.message, code: "PROMPT_QUEUE_FULL" }, { status: 429 });
       }
-      if (error instanceof HarnessModelIncompatibleError) {
+      if (error instanceof PromptModelRefusedError) {
+        // The same body as POST /sessions' `provider_not_connected` refusal.
+        const { code, message, provider } = error.refusal;
         return Response.json(
-          { error: error.message, code: "HARNESS_MODEL_INCOMPATIBLE" },
+          { error: message, code, ...(provider ? { provider } : {}) },
           { status: 400 }
         );
       }
@@ -141,12 +143,21 @@ export class MessagesHandler {
     if (status && !messageStatusSchema.safeParse(status).success) {
       return Response.json({ error: `Invalid message status: ${status}` }, { status: 400 });
     }
+    const source = url.searchParams.get("source");
+    if (source && !messageSourceSchema.safeParse(source).success) {
+      return Response.json({ error: `Invalid message source: ${source}` }, { status: 400 });
+    }
 
     if (!cursorResult.ok) {
       return Response.json({ error: cursorResult.error }, { status: 400 });
     }
 
-    const result = this.messageService.listMessages({ cursor: cursorResult.cursor, limit, status });
+    const result = this.messageService.listMessages({
+      cursor: cursorResult.cursor,
+      limit,
+      status,
+      source,
+    });
 
     return Response.json(result);
   }

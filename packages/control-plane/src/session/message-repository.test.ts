@@ -55,7 +55,8 @@ function createMockSql() {
             data.get(query) ?? matchingData.find(({ pattern }) => pattern.test(query))?.rows ?? []
           );
         },
-        one: () => oneValue,
+        // Batch-member counts default to none, so existing count fixtures keep their meaning.
+        one: () => (/FROM message_batch_members/.test(query) ? { count: 0 } : oneValue),
         get rowsWritten() {
           return consumed ? rowsWritten : 0;
         },
@@ -95,7 +96,7 @@ describe("MessageRepository", () => {
     mock.setOne({ count: 5 });
     expect(repository.getMessageCount()).toBe(5);
     expect(repository.getPendingOrProcessingCount()).toBe(5);
-    expect(mock.calls[1].query).toContain("'pending', 'processing'");
+    expect(mock.calls[2].query).toContain("'pending', 'processing'");
   });
 
   it("rejects malformed numeric SQL aggregate rows", () => {
@@ -191,14 +192,18 @@ describe("MessageRepository", () => {
   });
 
   it("looks up idempotent requests and unfinished positions", () => {
-    const lookup = `SELECT * FROM messages WHERE client_request_id = ? LIMIT 1`;
     const positions = `SELECT id FROM messages WHERE status IN ('pending', 'processing')
        ORDER BY CASE status WHEN 'processing' THEN 0 ELSE 1 END, created_at ASC, rowid ASC`;
-    mock.setData(lookup, [messageRow({ id: "msg-2", client_request_id: "request-1" })]);
+    // An absorbed request resolves to its batch's lead, with its own author and fingerprint.
+    mock.setMatchingData(/FROM message_batch_members WHERE client_request_id = \?/, [
+      { message_id: "msg-2", author_id: "p-1", request_fingerprint: "fp" },
+    ]);
     mock.setData(positions, [{ id: "msg-1" }, { id: "msg-2" }]);
-    expect(repository.getMessageByClientRequestId("request-1")).toEqual(
-      messageRow({ id: "msg-2", client_request_id: "request-1" })
-    );
+    expect(repository.findPromptRequest("request-1")).toEqual({
+      messageId: "msg-2",
+      authorId: "p-1",
+      requestFingerprint: "fp",
+    });
     expect(repository.getUnfinishedMessagePosition("msg-2")).toBe(2);
     expect(repository.getUnfinishedMessagePosition("finished")).toBeNull();
   });
@@ -216,11 +221,10 @@ describe("MessageRepository", () => {
   });
 
   it("projects unfinished messages into the prompt queue", () => {
-    vi.spyOn(repository, "listUnfinishedMessages").mockReturnValue([
-      { id: "msg-1", content: "Continue", status: "pending" } as never,
-    ]);
-    expect(repository.listPromptQueue()).toEqual([
-      { messageId: "msg-1", content: "Continue", status: "pending" },
+    const message = { id: "msg-1", content: "Continue", status: "pending" } as never;
+    vi.spyOn(repository, "listUnfinishedMessages").mockReturnValue([message]);
+    expect(repository.listQueuedPrompts()).toEqual([
+      { message, content: "Continue", status: "pending" },
     ]);
   });
 
@@ -228,7 +232,7 @@ describe("MessageRepository", () => {
     vi.spyOn(repository, "listUnfinishedMessages").mockReturnValue([
       { id: "msg-1", content: "Continue", status: "queued" } as never,
     ]);
-    expect(repository.listPromptQueue()).toEqual([]);
+    expect(repository.listQueuedPrompts()).toEqual([]);
   });
 
   it("creates a message with all fields", () => {
@@ -270,7 +274,7 @@ describe("MessageRepository", () => {
   });
 
   it("atomically deduplicates Autofix feedback before other admission checks", () => {
-    mock.setData(`SELECT id FROM messages WHERE autofix_feedback_key = ? LIMIT 1`, [
+    mock.setMatchingData(/SELECT id FROM messages WHERE autofix_feedback_key = \?/, [
       { id: "msg-existing" },
     ]);
 
@@ -317,7 +321,7 @@ describe("MessageRepository", () => {
         sessionClosed: true,
       })
     ).toEqual({ kind: "rejected", reason: "session_closed" });
-    expect(mock.calls).toHaveLength(2);
+    expect(mock.calls).toHaveLength(3);
   });
 
   it("admits pending Autofix feedback with its rolling PR key and no delegated authority", () => {
@@ -386,7 +390,7 @@ describe("MessageRepository", () => {
         sessionClosed: false,
       })
     ).toEqual({ kind: "rejected", reason: "budget_exhausted" });
-    expect(mock.calls).toHaveLength(2);
+    expect(mock.calls).toHaveLength(3);
   });
 
   it("rejects malformed persisted session budget rows during Autofix admission", () => {
@@ -454,7 +458,7 @@ describe("MessageRepository", () => {
         sessionClosed: false,
       })
     ).toEqual({ kind: "rejected", reason: "attempt_limit" });
-    expect(mock.calls).toHaveLength(4);
+    expect(mock.calls).toHaveLength(6);
   });
 
   it("does not admit Autofix feedback when the rolling count is malformed", () => {
@@ -537,7 +541,7 @@ describe("MessageRepository", () => {
         sessionClosed: false,
       })
     ).toEqual({ kind: "rejected", reason: "queue_full" });
-    expect(mock.calls).toHaveLength(3);
+    expect(mock.calls).toHaveLength(4);
   });
 
   it("admits Autofix metadata without creating an admission-time event", () => {
@@ -618,7 +622,8 @@ describe("MessageRepository", () => {
     expect(repository.cancelPendingMessage("msg-1")).toBe(true);
     expect(transactionSyncCalls).toBe(1);
     expect(mock.calls[1].query).toContain("UPDATE attachments SET message_id = NULL");
-    expect(mock.calls[2].query).toContain("DELETE FROM messages");
+    expect(mock.calls[2].query).toContain("DELETE FROM message_batch_members WHERE lead_id = ?");
+    expect(mock.calls[3].query).toContain("DELETE FROM messages");
   });
 
   it("rejects cancellation for messages that may need callbacks", () => {
@@ -634,13 +639,18 @@ describe("MessageRepository", () => {
       { id: "msg-1" },
     ]);
     expect(
-      repository.startMessageProcessing("msg-1", 2000, {
-        type: "user_message",
-        content: "Hello",
-        messageId: "msg-1",
-        timestamp: 2,
-        author: { participantId: "p-1", userId: "u-1", name: "User" },
-      })
+      repository.startMessageProcessing("msg-1", 2000, [
+        {
+          memberId: "msg-1",
+          event: {
+            type: "user_message",
+            content: "Hello",
+            messageId: "msg-1",
+            timestamp: 2,
+            author: { participantId: "p-1", userId: "u-1", name: "User" },
+          },
+        },
+      ])
     ).toBe(true);
     expect(transactionSyncCalls).toBe(1);
     expect(mock.calls[0].query).toContain("status = 'processing'");
@@ -651,13 +661,18 @@ describe("MessageRepository", () => {
 
   it("does not create a user event when the processing claim is lost", () => {
     expect(
-      repository.startMessageProcessing("msg-1", 2000, {
-        type: "user_message",
-        content: "Hello",
-        messageId: "msg-1",
-        timestamp: 2,
-        author: { participantId: "p-1", userId: "u-1", name: "User" },
-      })
+      repository.startMessageProcessing("msg-1", 2000, [
+        {
+          memberId: "msg-1",
+          event: {
+            type: "user_message",
+            content: "Hello",
+            messageId: "msg-1",
+            timestamp: 2,
+            author: { participantId: "p-1", userId: "u-1", name: "User" },
+          },
+        },
+      ])
     ).toBe(false);
     expect(mock.calls).toHaveLength(1);
   });
@@ -669,7 +684,8 @@ describe("MessageRepository", () => {
     repository.updateMessageToPending("msg-1");
     expect(mock.calls[0].query).toContain("status = 'pending'");
     expect(mock.calls[0].params).toEqual(["msg-1"]);
-    expect(mock.calls[1].params).toEqual(["user_message:msg-1"]);
+    expect(mock.calls[1].query).toContain("type = 'user_message' AND message_id = ?");
+    expect(mock.calls[1].params).toEqual(["msg-1"]);
   });
 
   it("atomically records message completion and its canonical event", () => {
@@ -753,6 +769,12 @@ describe("MessageRepository", () => {
     expect(mock.calls[0].query).toContain("created_at = ? AND id < ?");
     expect(mock.calls[0].query).toContain("ORDER BY created_at DESC, id DESC");
     expect(mock.calls[0].params).toEqual(["pending", 5000, 5000, "msg-5", 11]);
+  });
+
+  it("filters the message list by source", () => {
+    repository.listMessages({ limit: 1, status: "pending", source: "slack" });
+    expect(mock.calls[0].query).toContain("status = ? AND source = ?");
+    expect(mock.calls[0].params).toEqual(["pending", "slack", 2]);
   });
 
   it("retains timestamp-only filtering for legacy message cursors", () => {

@@ -1,4 +1,4 @@
-import type { ArtifactRow, MessageRow } from "../types";
+import type { ArtifactRow, MessageBatchMemberRow, MessageRow } from "../types";
 import type { SessionMessage } from "@open-inspect/shared/types/sessions";
 import { encodeCreatedAtCursor, type CreatedAtCursor } from "../../created-at-cursor";
 import type { ListEventsResponse } from "@open-inspect/shared/types/sandbox-events";
@@ -34,6 +34,7 @@ export interface ListMessagesRequest {
   cursor: MessageListCursor | null;
   limit: number;
   status: string | null;
+  source?: string | null;
 }
 
 interface MessageServiceDeps {
@@ -94,7 +95,19 @@ class TraceExportBudget {
   }
 }
 
-function toSessionMessage(message: MessageRow): SessionMessage {
+function toSessionMessage(
+  message: MessageRow,
+  batchMembers: readonly MessageBatchMemberRow[]
+): SessionMessage {
+  const batchedMessages = batchMembers
+    .filter((member) => member.member_id !== message.id)
+    .map((member) => ({
+      id: member.member_id,
+      authorId: member.author_id,
+      content: member.content,
+      attachments: parseStoredSessionAttachments(member.attachments) ?? null,
+      createdAt: member.created_at,
+    }));
   return {
     id: message.id,
     authorId: message.author_id,
@@ -105,6 +118,7 @@ function toSessionMessage(message: MessageRow): SessionMessage {
     createdAt: message.created_at,
     startedAt: message.started_at,
     completedAt: message.completed_at,
+    ...(batchedMessages.length > 0 ? { batchedMessages } : {}),
   };
 }
 
@@ -115,6 +129,10 @@ export class MessageService {
     this.eventStream = new SessionEventStream(deps.eventRepository);
   }
 
+  private toSessionMessage(message: MessageRow): SessionMessage {
+    return toSessionMessage(message, this.deps.repository.getBatchMembers(message.id));
+  }
+
   enqueuePrompt(
     request: EnqueuePromptRequest
   ): Promise<{ messageId: string; status: "queued"; deduplicated: boolean }> {
@@ -123,7 +141,7 @@ export class MessageService {
 
   /** Whether the session queued a prompt under this clientRequestId. */
   hasPromptRequest(clientRequestId: string): boolean {
-    return this.deps.repository.getMessageByClientRequestId(clientRequestId) !== null;
+    return this.deps.repository.findPromptRequest(clientRequestId) !== null;
   }
 
   async stop(): Promise<{ status: "stopping" }> {
@@ -172,11 +190,12 @@ export class MessageService {
       cursor: request.cursor,
       limit: request.limit,
       status: request.status,
+      source: request.source,
     });
     const hasMore = messages.length > request.limit;
     if (hasMore) messages.pop();
 
-    const responseMessages = messages.map(toSessionMessage);
+    const responseMessages = messages.map((message) => this.toSessionMessage(message));
     const last = messages.at(-1);
     const cursor = last
       ? encodeCreatedAtCursor({ createdAt: last.created_at, id: last.id })
@@ -211,7 +230,7 @@ export class MessageService {
           const page = rows.slice(0, TRACE_EXPORT_PAGE_SIZE);
           const last = page.at(-1);
           return {
-            items: page.map(toSessionMessage),
+            items: page.map((message) => this.toSessionMessage(message)),
             nextCursor:
               rows.length > TRACE_EXPORT_PAGE_SIZE && last
                 ? { createdAt: last.created_at, id: last.id }

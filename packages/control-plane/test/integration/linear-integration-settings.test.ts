@@ -1,16 +1,22 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
 import { cleanD1Tables } from "./cleanup";
-import { serviceFetch } from "./helpers";
+import { connectProviderApiKey } from "./connected-providers";
+import { serviceFetch, withClassificationModel } from "./helpers";
 
 describe("Linear integration settings access", () => {
-  beforeEach(cleanD1Tables);
+  // These cases exercise real Codex catalog entries, so OpenAI connects.
+  beforeEach(async () => {
+    await cleanD1Tables();
+    await connectProviderApiKey("openai", { OPENAI_API_KEY: "sk-integration-openai" });
+  });
 
   it("allows only matching actorless global reads, not repo reads or writes", async () => {
     const endpoint = "https://test.local/integration-settings/linear";
     const read = await serviceFetch(endpoint, { service: "linear-bot" });
     expect(read.status).toBe(200);
-    expect(await read.json()).toEqual({ integrationId: "linear", settings: null });
+    expect(await read.json()).toMatchObject({ integrationId: "linear", settings: null });
     for (const service of ["slack-bot", "github-bot"] as const) {
       expect((await serviceFetch(endpoint, { service })).status).toBe(403);
     }
@@ -46,8 +52,10 @@ describe("Linear integration settings access", () => {
     const repoEndpoint = `${globalEndpoint}/repos/acme/widgets`;
     const resolvedEndpoint = `${globalEndpoint}/resolved/acme/widgets`;
 
-    function put(url: string, settings: unknown) {
-      return serviceFetch(url, { method: "PUT", body: JSON.stringify({ settings }) });
+    // Global saves need a classification model; these cases are about the harness.
+    function put(url: string, settings: object) {
+      const body = url === globalEndpoint ? withClassificationModel(settings) : settings;
+      return serviceFetch(url, { method: "PUT", body: JSON.stringify({ settings: body }) });
     }
 
     async function resolvedHarness(): Promise<string> {
@@ -64,7 +72,7 @@ describe("Linear integration settings access", () => {
       expect(
         (
           await put(globalEndpoint, {
-            defaults: { harness: "claude", model: "anthropic/claude-sonnet-5-5" },
+            defaults: { harness: "claude", model: TEST_MODELS.default },
           })
         ).status
       ).toBe(200);
@@ -94,10 +102,7 @@ describe("Linear integration settings access", () => {
       expect(rejected.status).toBe(400);
       expect(await rejected.text()).toContain("cannot run on the Claude Agent harness");
 
-      const accepted = await put(
-        url,
-        wrap({ harness: "claude", model: "anthropic/claude-sonnet-5-5" })
-      );
+      const accepted = await put(url, wrap({ harness: "claude", model: TEST_MODELS.default }));
       expect(accepted.status).toBe(200);
       expect((await put(url, wrap({ harness: "unknown" }))).status).toBe(400);
     });
@@ -173,7 +178,7 @@ describe("Linear integration settings access", () => {
       expect(
         (
           await put(globalEndpoint, {
-            defaults: { harness: "claude", model: "anthropic/claude-sonnet-5-5" },
+            defaults: { harness: "claude", model: TEST_MODELS.default },
           })
         ).status
       ).toBe(200);

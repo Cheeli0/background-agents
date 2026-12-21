@@ -12,6 +12,7 @@ import {
   buildWorkflowRunContextBlock,
 } from "./context";
 import {
+  GITHUB_COMMENT_TEXT_MAX_LENGTH,
   GITHUB_WEBHOOK_EVENT_CATALOG,
   checkSuiteEventSchema,
   issueCommentEventSchema,
@@ -64,6 +65,17 @@ function getActorKind(payload: GitHubEventBase): GitHubAutomationEvent["actorKin
     default:
       return undefined;
   }
+}
+
+function getCommentBody(comment: { body?: string }): string | undefined {
+  const body = comment.body;
+  if (body === undefined || body.length <= GITHUB_COMMENT_TEXT_MAX_LENGTH) return body;
+  const kept = body.slice(0, GITHUB_COMMENT_TEXT_MAX_LENGTH);
+  // Cutting mid-word could turn `/reviewer` into a matching `/review`: drop the partial last word.
+  if (/\S$/.test(kept) && /\S/.test(body[GITHUB_COMMENT_TEXT_MAX_LENGTH]) && /\s/.test(kept)) {
+    return kept.replace(/\S+$/, "");
+  }
+  return kept;
 }
 
 function getPRLabels(pr: PullRequestPayload["pull_request"]): string[] | undefined {
@@ -194,13 +206,14 @@ function normalizePullRequest(
   // A PR can go ready -> draft -> ready without a new commit. The delivery id
   // tells those transitions apart; GitHub keeps it on redelivery, so retries still dedupe.
   const occurrence = action === "ready_for_review" ? `:${deliveryId ?? "unknown"}` : "";
+  const repositoryId = payload.repository.id;
 
   return {
     source: "github",
     eventType,
-    triggerKey: `pr:${pr.number}:${action}:${headSha ?? "unknown"}${occurrence}`,
-    concurrencyKey: `pr:${pr.number}`,
-    repositoryId: payload.repository.id,
+    triggerKey: `repo:${repositoryId}:pr:${pr.number}:${action}:${headSha ?? "unknown"}${occurrence}`,
+    concurrencyKey: `repo:${repositoryId}:pr:${pr.number}`,
+    repositoryId,
     repoOwner: getRepoOwner(payload),
     repoName: getRepoName(payload),
     branch,
@@ -235,6 +248,8 @@ function normalizeIssueComment(
     repoName: getRepoName(payload),
     actor: getActor(payload),
     actorKind: getActorKind(payload),
+    commentBody: getCommentBody(payload.comment),
+    commentTarget: payload.issue.pull_request ? "pull_request" : "issue",
     contextBlock: buildIssueCommentContextBlock(payload),
     meta: {
       commentId,
@@ -250,19 +265,22 @@ function normalizeReviewComment(
   const pr = payload.pull_request;
   const commentId = payload.comment.id;
   const targetBranch = pr.base?.ref;
+  const repositoryId = payload.repository.id;
 
   return {
     source: "github",
     eventType,
     triggerKey: `pr_review_comment:${commentId}`,
-    concurrencyKey: `pr:${pr.number}`,
-    repositoryId: payload.repository.id,
+    concurrencyKey: `repo:${repositoryId}:pr:${pr.number}`,
+    repositoryId,
     repoOwner: getRepoOwner(payload),
     repoName: getRepoName(payload),
     branch: pr.head?.ref,
     targetBranch,
     actor: getActor(payload),
     actorKind: getActorKind(payload),
+    commentBody: getCommentBody(payload.comment),
+    commentTarget: "pull_request",
     contextBlock: buildReviewCommentContextBlock(payload),
     meta: {
       commentId,
@@ -338,13 +356,14 @@ function normalizeIssue(
   payload: IssuesPayload
 ): GitHubAutomationEvent {
   const issue = payload.issue;
+  const repositoryId = payload.repository.id;
 
   return {
     source: "github",
     eventType,
-    triggerKey: `issue:${issue.number}:${action}`,
-    concurrencyKey: `issue:${issue.number}`,
-    repositoryId: payload.repository.id,
+    triggerKey: `repo:${repositoryId}:issue:${issue.number}:${action}`,
+    concurrencyKey: `repo:${repositoryId}:issue:${issue.number}`,
+    repositoryId,
     repoOwner: getRepoOwner(payload),
     repoName: getRepoName(payload),
     labels: getIssueLabels(issue),

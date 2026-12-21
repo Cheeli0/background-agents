@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, expect, it, vi } from "vitest";
 import type { Team } from "@open-inspect/shared/types/teams";
 import type { AutomationRow, AutomationRunRow } from "../db/automation-store";
@@ -5,7 +6,10 @@ import type { RequestContext } from "../routes/shared";
 import { createLogger } from "../logger";
 import { HarnessAdmissionError } from "../harness-admission";
 import { ProviderAccountSelectionPolicyError } from "../model-provider-accounts/selection-policy";
-import { AutomationExecutionUnauthorizedError } from "./contracts";
+import {
+  AutomationExecutionUnauthorizedError,
+  AutomationRunNoLongerActiveError,
+} from "./contracts";
 import {
   AutomationRunLaunchService,
   type AutomationRunLaunchServiceDeps,
@@ -30,7 +34,7 @@ const automation: AutomationRow = {
   schedule_once_at: null,
   schedule_tz: "UTC",
   harness: "codex",
-  model: "openai/gpt-6.2-sol",
+  model: TEST_MODELS.default,
   reasoning_effort: null,
   enabled: 1,
   next_run_at: 0,
@@ -121,11 +125,15 @@ function launcherHarness() {
       markRunFirstPromptQueued: vi
         .fn<AutomationRunLaunchServiceDeps["store"]["markRunFirstPromptQueued"]>()
         .mockResolvedValue(undefined),
+      isRunActiveForSession: vi
+        .fn<AutomationRunLaunchServiceDeps["store"]["isRunActiveForSession"]>()
+        .mockResolvedValue(true),
     },
     sessions: { create: vi.fn<AutomationSessionService["create"]>().mockResolvedValue(undefined) },
     enqueueFirstPrompt: vi
       .fn<AutomationRunLaunchServiceDeps["enqueueFirstPrompt"]>()
       .mockResolvedValue(undefined),
+    cancelSession: vi.fn<AutomationRunLaunchServiceDeps["cancelSession"]>().mockResolvedValue(true),
     continuity: {
       releaseHeldPrompts: vi
         .fn<AutomationRunLaunchServiceDeps["continuity"]["releaseHeldPrompts"]>()
@@ -169,6 +177,58 @@ describe("AutomationRunLaunchService", () => {
     await service.launch(automation, child, input);
     expect(deps.sessions.create).not.toHaveBeenCalled();
     expect(deps.enqueueFirstPrompt).not.toHaveBeenCalled();
+  });
+
+  it("cancels the new session instead of prompting it when the run ended during creation", async () => {
+    const { deps, service, child, input } = launcherHarness();
+    deps.store.isRunActiveForSession.mockResolvedValue(false);
+    await service.launch(automation, child, input);
+    expect(deps.store.isRunActiveForSession).toHaveBeenCalledWith(child.id, "session-1");
+    expect(deps.cancelSession).toHaveBeenCalledExactlyOnceWith("session-1", automation.id);
+    expect(deps.enqueueFirstPrompt).not.toHaveBeenCalled();
+    expect(deps.store.updateRun).not.toHaveBeenCalled();
+    expect(deps.store.failLaunchOrRetry).not.toHaveBeenCalled();
+    expect(deps.store.markRunFirstPromptQueued).not.toHaveBeenCalled();
+  });
+
+  it("cancels the session after queuing its prompt when the run was superseded meanwhile", async () => {
+    const { deps, service, child, input } = launcherHarness();
+    // Active when checked before the prompt; superseded by the time it was queued.
+    deps.store.isRunActiveForSession.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await service.launch(automation, child, input);
+    expect(deps.enqueueFirstPrompt).toHaveBeenCalledOnce();
+    expect(deps.cancelSession).toHaveBeenCalledExactlyOnceWith("session-1", automation.id);
+    expect(deps.enqueueFirstPrompt.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.cancelSession.mock.invocationCallOrder[0]
+    );
+    expect(deps.store.isRunActiveForSession).toHaveBeenCalledTimes(2);
+    expect(deps.store.markRunFirstPromptQueued).not.toHaveBeenCalled();
+    expect(deps.continuity.releaseHeldPrompts).not.toHaveBeenCalled();
+    expect(deps.store.updateRun).not.toHaveBeenCalled();
+    expect(deps.store.failLaunchOrRetry).not.toHaveBeenCalled();
+    expect(child.status).not.toBe("running");
+  });
+
+  it("keeps a launched run running when the re-check after its prompt fails", async () => {
+    const { deps, service, child, input } = launcherHarness();
+    deps.store.isRunActiveForSession
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error("D1 unavailable"));
+    await service.launch(automation, child, input);
+    expect(deps.cancelSession).not.toHaveBeenCalled();
+    expect(deps.store.updateRun).not.toHaveBeenCalled();
+    expect(deps.store.markRunFirstPromptQueued).toHaveBeenCalledOnce();
+    expect(child).toMatchObject({ status: "running", session_id: "session-1" });
+  });
+
+  it("stops without recording a failure when the run ended before its session was created", async () => {
+    const { deps, service, child, input } = launcherHarness();
+    deps.sessions.create.mockRejectedValue(new AutomationRunNoLongerActiveError());
+    await service.launch(automation, child, input);
+    expect(deps.enqueueFirstPrompt).not.toHaveBeenCalled();
+    expect(deps.cancelSession).not.toHaveBeenCalled();
+    expect(deps.store.updateRun).not.toHaveBeenCalled();
+    expect(deps.store.failLaunchOrRetry).not.toHaveBeenCalled();
   });
 
   it("retries initialization failures with the attempt's backoff", async () => {
@@ -372,6 +432,13 @@ describe("AutomationSessionService", () => {
     expect(deps.initializeSession).not.toHaveBeenCalled();
   });
 
+  it("creates no session when the run stopped running after its claim", async () => {
+    const { deps, service, input } = sessionHarness();
+    deps.store.setRunExecutionDeadline.mockResolvedValue(false);
+    await expect(service.create(input)).rejects.toBeInstanceOf(AutomationRunNoLongerActiveError);
+    expect(deps.initializeSession).not.toHaveBeenCalled();
+  });
+
   it("stops before memory selection and initialization when authority has been revoked", async () => {
     const { deps, service, input } = sessionHarness();
     input.automation = { ...automation, owner_team_id: team.id };
@@ -380,6 +447,40 @@ describe("AutomationSessionService", () => {
     deps.isAuthorized.mockResolvedValue(false);
     await expect(service.create(input)).rejects.toMatchObject({ reason: "team_archived" });
     expect(deps.selectMemory).not.toHaveBeenCalled();
+    expect(deps.initializeSession).not.toHaveBeenCalled();
+  });
+
+  it("replaces the inherited sandbox timeout with the automation's own in deadline and session", async () => {
+    const { deps, service, input, ctx } = sessionHarness();
+    input.automation = { ...automation, sandbox_timeout_ms: 1_800_000 };
+    await service.create(input);
+    expect(deps.store.setRunExecutionDeadline).toHaveBeenCalledWith(input.run.id, 1_805_500);
+    expect(deps.initializeSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sandboxSettings: { sandboxTimeoutMs: 1_800_000 } }),
+      ctx
+    );
+  });
+
+  it("keeps the inherited sandbox settings when the automation sets no timeout", async () => {
+    const { deps, service, input, ctx } = sessionHarness();
+    input.automation = { ...automation, sandbox_timeout_ms: null };
+    await service.create(input);
+    expect(deps.initializeSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sandboxSettings: { sandboxTimeoutMs: 20_000 } }),
+      ctx
+    );
+  });
+
+  it("fails the launch when the target's snapshot buffer outlasts the automation's timeout", async () => {
+    const { deps, service, input } = sessionHarness();
+    deps.resolveSettings.mockResolvedValue({
+      codeServerEnabled: false,
+      vncEnabled: false,
+      sandboxSettings: { finalSnapshotBufferMs: 1_800_000 },
+    });
+    input.automation = { ...automation, sandbox_timeout_ms: 1_800_000 };
+    await expect(service.create(input)).rejects.toThrow("must exceed the target's final snapshot");
+    expect(deps.store.setRunExecutionDeadline).not.toHaveBeenCalled();
     expect(deps.initializeSession).not.toHaveBeenCalled();
   });
 });

@@ -287,7 +287,7 @@ def test_src_modal_deploy_builds_sandbox_image_before_app_deploy(tmp_path: Path)
 
 def test_modal_deployment_hash_uses_shared_image_plan_and_entrypoints() -> None:
     modal_tf = (
-        Path(__file__).parents[3] / "terraform/environments/production/modal.tf"
+        Path(__file__).parents[3] / "terraform/modules/cloudflare-environment/modal.tf"
     ).read_text()
 
     assert '"image-hash"' in modal_tf

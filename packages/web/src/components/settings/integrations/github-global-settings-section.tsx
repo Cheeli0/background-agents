@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { mutate } from "swr";
 import { toast } from "sonner";
 import {
@@ -10,14 +10,17 @@ import {
   type ResolvedGitHubAutofixSettings,
 } from "@open-inspect/shared";
 import { isValidModel, type ModelCategory } from "@open-inspect/shared/models";
+import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import {
   DEFAULT_HARNESS,
   getHarnessCapabilities,
   getHarnessLabel,
   isValidHarnessReasoningEffort,
+  reconcileProviderSelectionsForHarness,
   type HarnessId,
 } from "@open-inspect/shared/harnesses";
-import { filterModelOptionsForHarness, shouldClearModelForHarness } from "@/lib/session-harness";
+import type { ModelProviderSelections } from "@open-inspect/shared/types/provider-accounts";
+import { shouldClearModelForHarness } from "@/lib/session-harness";
 import { HarnessSelect } from "./harness-select";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
 import { Button } from "@/components/ui/button";
@@ -34,6 +37,10 @@ import {
 } from "./integration-settings-section";
 import { ModelReasoningDefaultsFields } from "./model-reasoning-defaults-fields";
 import { RepositoryScopeSelector } from "./repository-scope-selector";
+import {
+  IntegrationProviderAuthFields,
+  savedProviderSelections,
+} from "./integration-provider-auth-fields";
 
 const GLOBAL_SETTINGS_KEY = "/api/integration-settings/github";
 
@@ -41,14 +48,20 @@ export function GlobalSettingsSection({
   settings,
   availableRepos,
   enabledModelOptions,
+  providerConnections,
 }: {
   settings: GitHubGlobalConfig | null | undefined;
   availableRepos: EnrichedRepository[];
+  /** Every enabled model; the picker filters them by harness and provider connection. */
   enabledModelOptions: ModelCategory[];
+  providerConnections?: readonly ProviderConnection[];
 }) {
   const [model, setModel] = useState(settings?.defaults?.model ?? "");
   const [effort, setEffort] = useState(settings?.defaults?.reasoningEffort ?? "");
   const [harness, setHarness] = useState<HarnessId>(settings?.defaults?.harness ?? DEFAULT_HARNESS);
+  const [providerSelections, setProviderSelections] = useState<ModelProviderSelections>(
+    settings?.defaults?.providerSelections ?? {}
+  );
   const [autoReviewOnOpen, setAutoReviewOnOpen] = useState(
     settings?.defaults?.autoReviewOnOpen ?? true
   );
@@ -62,6 +75,9 @@ export function GlobalSettingsSection({
   const [triggerUserMode, setTriggerUserMode] = useState<"write_access" | "specific">(
     settings?.defaults?.allowedTriggerUsers === undefined ? "write_access" : "specific"
   );
+  const [additionalTriggerUsers, setAdditionalTriggerUsers] = useState<string[]>(
+    settings?.defaults?.additionalTriggerUsers ?? []
+  );
   const [codeReviewInstructions, setCodeReviewInstructions] = useState(
     settings?.defaults?.codeReviewInstructions ?? ""
   );
@@ -73,7 +89,6 @@ export function GlobalSettingsSection({
     ...settings?.defaults?.autofix,
   });
   const [autofixTouched, setAutofixTouched] = useState(false);
-  const [newUsername, setNewUsername] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -86,6 +101,7 @@ export function GlobalSettingsSection({
         setModel(settings.defaults?.model ?? "");
         setEffort(settings.defaults?.reasoningEffort ?? "");
         setHarness(settings.defaults?.harness ?? DEFAULT_HARNESS);
+        setProviderSelections(settings.defaults?.providerSelections ?? {});
         setAutoReviewOnOpen(settings.defaults?.autoReviewOnOpen ?? true);
         setEnabledRepos(settings.enabledRepos ?? []);
         setRepoScopeMode(settings.enabledRepos === undefined ? "all" : "selected");
@@ -93,6 +109,7 @@ export function GlobalSettingsSection({
         setTriggerUserMode(
           settings.defaults?.allowedTriggerUsers === undefined ? "write_access" : "specific"
         );
+        setAdditionalTriggerUsers(settings.defaults?.additionalTriggerUsers ?? []);
         setCodeReviewInstructions(settings.defaults?.codeReviewInstructions ?? "");
         setCommentActionInstructions(settings.defaults?.commentActionInstructions ?? "");
         setAutofix({
@@ -108,7 +125,6 @@ export function GlobalSettingsSection({
 
   // The model picker only offers models the selected harness can run. A model
   // the new harness cannot run is cleared, mirroring the composer behavior.
-  const visibleModelOptions = filterModelOptionsForHarness(harness, enabledModelOptions);
   const harnessNeedsModel = getHarnessCapabilities(harness).modelFamilies !== "any";
   const invalidModelSelection =
     (harnessNeedsModel && !model) ||
@@ -117,6 +133,8 @@ export function GlobalSettingsSection({
   const handleHarnessChange = (next: HarnessId | undefined) => {
     const value = next ?? DEFAULT_HARNESS;
     setHarness(value);
+    // Pins the new harness cannot honour are dropped, as in the automation form.
+    setProviderSelections((current) => reconcileProviderSelectionsForHarness(value, current));
     if (shouldClearModelForHarness(value, model)) {
       setModel("");
       setEffort("");
@@ -142,16 +160,17 @@ export function GlobalSettingsSection({
         setModel("");
         setEffort("");
         setHarness(DEFAULT_HARNESS);
+        setProviderSelections({});
         setAutoReviewOnOpen(true);
         setEnabledRepos([]);
         setRepoScopeMode("all");
         setAllowedTriggerUsers([]);
         setTriggerUserMode("write_access");
+        setAdditionalTriggerUsers([]);
         setCodeReviewInstructions("");
         setCommentActionInstructions("");
         setAutofix({ ...GITHUB_AUTOFIX_DEFAULTS });
         setAutofixTouched(false);
-        setNewUsername("");
         setDirty(false);
         toast.success("Settings reset to defaults.");
       } else {
@@ -176,7 +195,12 @@ export function GlobalSettingsSection({
         ...(model ? { model } : {}),
         ...(harness !== DEFAULT_HARNESS ? { harness } : {}),
         ...(effort ? { reasoningEffort: effort } : {}),
+        // Undefined (nothing pinned) is dropped from the JSON body, clearing stored pins.
+        providerSelections: savedProviderSelections(harness, providerSelections),
         ...(triggerUserMode === "specific" ? { allowedTriggerUsers } : {}),
+        ...(triggerUserMode === "write_access" && additionalTriggerUsers.length > 0
+          ? { additionalTriggerUsers }
+          : {}),
         ...(codeReviewInstructions ? { codeReviewInstructions } : {}),
         ...(commentActionInstructions ? { commentActionInstructions } : {}),
         ...(settings?.defaults?.autofix !== undefined || autofixTouched ? { autofix } : {}),
@@ -209,16 +233,6 @@ export function GlobalSettingsSection({
     }
   };
 
-  const addUsername = () => {
-    const trimmed = newUsername.trim().toLowerCase();
-    if (trimmed && !allowedTriggerUsers.includes(trimmed)) {
-      setAllowedTriggerUsers((prev) => [...prev, trimmed]);
-      setNewUsername("");
-      setDirty(true);
-      setError("");
-    }
-  };
-
   const toggleRepo = (fullName: string) => {
     const lower = fullName.toLowerCase();
     setEnabledRepos((prev) =>
@@ -239,8 +253,9 @@ export function GlobalSettingsSection({
         model={model}
         harness={harness}
         reasoningEffort={effort}
-        modelOptions={visibleModelOptions}
+        enabledModelOptions={enabledModelOptions}
         modelRequired={harnessNeedsModel}
+        providerConnections={providerConnections}
         onChange={(nextModel, nextEffort) => {
           setModel(nextModel);
           setEffort(nextEffort);
@@ -295,6 +310,20 @@ export function GlobalSettingsSection({
         </p>
       </div>
 
+      <div className="mb-4">
+        <p className="block text-sm font-medium text-foreground mb-1">Authentication</p>
+        <IntegrationProviderAuthFields
+          harness={harness}
+          value={providerSelections}
+          disabled={saving}
+          onChange={(next) => {
+            setProviderSelections(next);
+            setDirty(true);
+            setError("");
+          }}
+        />
+      </div>
+
       <RepositoryScopeSelector
         name="repo-scope"
         mode={repoScopeMode}
@@ -345,7 +374,7 @@ export function GlobalSettingsSection({
               setError("");
             }}
             label="All users with write access"
-            description="Anyone with write permission on the repo can trigger the bot."
+            description="Anyone with write permission on the repo can trigger the bot, plus any logins listed below."
           />
           <RadioCard
             name="trigger-users"
@@ -360,58 +389,41 @@ export function GlobalSettingsSection({
           />
         </div>
 
-        {triggerUserMode === "specific" && (
+        {triggerUserMode === "write_access" && (
           <>
-            <div className="flex items-center gap-2 mb-2">
-              <Input
-                value={newUsername}
-                onChange={(e) => setNewUsername(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addUsername();
-                  }
-                }}
-                placeholder="GitHub username"
-                className="flex-1 h-8"
-              />
-              <Button size="sm" onClick={addUsername} disabled={!newUsername.trim()}>
-                Add
-              </Button>
-            </div>
+            <p className="text-xs text-muted-foreground mb-2">
+              Also allow these logins, which the write-access check never admits. A GitHub App is
+              never a repository collaborator, so list the bot login of this deployment here for the
+              bot to review the pull requests it opens.
+            </p>
+            <TriggerUserList
+              users={additionalTriggerUsers}
+              inputLabel="Additional trigger user"
+              onChange={(users) => {
+                setAdditionalTriggerUsers(users);
+                setDirty(true);
+                setError("");
+              }}
+            />
+          </>
+        )}
 
-            {allowedTriggerUsers.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {allowedTriggerUsers.map((user) => (
-                  <span
-                    key={user}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 text-sm bg-muted text-foreground rounded-sm border border-border"
-                  >
-                    {user}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAllowedTriggerUsers((prev) => prev.filter((u) => u !== user));
-                        setDirty(true);
-                        setError("");
-                      }}
-                      className="text-muted-foreground hover:text-foreground ml-0.5"
-                      aria-label={`Remove ${user}`}
-                    >
-                      &times;
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {allowedTriggerUsers.length === 0 && (
+        {triggerUserMode === "specific" && (
+          <TriggerUserList
+            users={allowedTriggerUsers}
+            inputLabel="Allowed trigger user"
+            onChange={(users) => {
+              setAllowedTriggerUsers(users);
+              setDirty(true);
+              setError("");
+            }}
+            emptyMessage={
               <p className="text-xs text-warning mt-1">
                 No users configured. The bot will not respond to any manual triggers (such as
                 @mentions or review requests).
               </p>
-            )}
-          </>
+            }
+          />
         )}
       </div>
 
@@ -486,5 +498,74 @@ export function GlobalSettingsSection({
         onConfirm={handleConfirmReset}
       />
     </IntegrationSettingsSection>
+  );
+}
+
+/** An editable list of GitHub logins, normalized to lowercase. */
+function TriggerUserList({
+  users,
+  inputLabel,
+  onChange,
+  emptyMessage,
+}: {
+  users: string[];
+  inputLabel: string;
+  onChange: (users: string[]) => void;
+  emptyMessage?: ReactNode;
+}) {
+  const [newUsername, setNewUsername] = useState("");
+
+  const addUsername = () => {
+    const trimmed = newUsername.trim().toLowerCase();
+    if (trimmed && !users.includes(trimmed)) {
+      onChange([...users, trimmed]);
+      setNewUsername("");
+    }
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-2 mb-2">
+        <Input
+          value={newUsername}
+          onChange={(e) => setNewUsername(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addUsername();
+            }
+          }}
+          placeholder="GitHub username"
+          aria-label={inputLabel}
+          className="flex-1 h-8"
+        />
+        <Button size="sm" onClick={addUsername} disabled={!newUsername.trim()}>
+          Add
+        </Button>
+      </div>
+
+      {users.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {users.map((user) => (
+            <span
+              key={user}
+              className="inline-flex items-center gap-1 px-2 py-0.5 text-sm bg-muted text-foreground rounded-sm border border-border"
+            >
+              {user}
+              <button
+                type="button"
+                onClick={() => onChange(users.filter((u) => u !== user))}
+                className="text-muted-foreground hover:text-foreground ml-0.5"
+                aria-label={`Remove ${user}`}
+              >
+                &times;
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {users.length === 0 && emptyMessage}
+    </>
   );
 }

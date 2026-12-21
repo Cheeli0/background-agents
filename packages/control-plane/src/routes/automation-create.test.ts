@@ -7,12 +7,15 @@
  * supply the principal.
  */
 
+import { TEST_MODELS } from "@open-inspect/shared/models";
+import { MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as AuthenticateModule from "../auth/authenticate";
 import { HttpError, resolveRepoOrError } from "./shared";
 import { PERMISSION_IDS } from "@open-inspect/shared/rbac";
 import { createTestRequestHandler } from "../router.test-support";
 import { ModelPreferencesStore } from "../db/model-preferences";
+import { ProviderDefaultStore } from "../db/provider-account-defaults";
 import { automationRoutes } from "./automations";
 import {
   mocks,
@@ -30,6 +33,21 @@ import {
   applyMockDefaults,
   automationRequest,
 } from "./automations.test-support";
+
+// Every provider counts as connected unless a test says otherwise.
+const connectionStatusMocks = vi.hoisted(() => ({
+  getProviderConnections: vi.fn(async () =>
+    (await import("@open-inspect/shared/model-providers")).MODEL_PROVIDERS.map((provider) => ({
+      id: provider.id,
+      apiKey: true,
+      subscription: false,
+    }))
+  ),
+}));
+vi.mock("../model-providers/connection-status", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getProviderConnections: connectionStatusMocks.getProviderConnections,
+}));
 
 vi.mock("../auth/authenticate", async (importOriginal) => ({
   ...(await importOriginal<typeof AuthenticateModule>()),
@@ -196,6 +214,10 @@ describe("automation create route", () => {
       const preferences = vi
         .spyOn(ModelPreferencesStore.prototype, "getEnabledModels")
         .mockResolvedValue(["openai/gpt-6.2-sol"]);
+      // The mocked database answers every first() read alike, which is not a default row.
+      const defaults = vi
+        .spyOn(ProviderDefaultStore.prototype, "lookup")
+        .mockResolvedValue({ default: null, legacyApiKeyOnly: false });
       const handle = createTestRequestHandler([automationRoutes]);
       const request = automationRequest((request, env, tasks) => handle(request, env, tasks));
       mockProviderAccountStore.getById.mockResolvedValue(null);
@@ -228,6 +250,7 @@ describe("automation create route", () => {
         );
       } finally {
         preferences.mockRestore();
+        defaults.mockRestore();
       }
     });
 
@@ -561,7 +584,128 @@ describe("automation create route", () => {
 
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({
-        error: "Multi-target selections require a schedule trigger",
+        error: "Multi-repository selections require a schedule or GitHub event trigger",
+      });
+    });
+
+    it("creates a github_event automation targeting multiple repositories", async () => {
+      vi.mocked(resolveRepoOrError).mockImplementation(async (_env, owner, name) => ({
+        repoId: name === "api" ? 67890 : 12345,
+        repoOwner: owner,
+        repoName: name,
+        defaultBranch: name === "api" ? "develop" : "main",
+      }));
+
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        trigger_type: "github_event",
+        event_type: "pull_request.opened",
+        schedule_cron: null,
+      });
+
+      const res = await callRoute("POST", "/automations", {
+        body: {
+          name: "Multi-repo PR review",
+          instructions: "Review the PR.",
+          triggerType: "github_event",
+          eventType: "pull_request.opened",
+          repositories: [
+            { repoOwner: "acme", repoName: "web-app" },
+            { repoOwner: "acme", repoName: "api" },
+          ],
+        },
+      });
+
+      expect(res.status).toBe(201);
+      expect(mockStore.bindRepositoryInserts).toHaveBeenCalledWith(
+        "generated-id",
+        [
+          { repo_owner: "acme", repo_name: "web-app", repo_id: 12345, base_branch: "main" },
+          { repo_owner: "acme", repo_name: "api", repo_id: 67890, base_branch: "develop" },
+        ],
+        expect.any(Number)
+      );
+    });
+
+    it("lets a github_event automation watch more repositories than a schedule can fan out across", async () => {
+      vi.mocked(resolveRepoOrError).mockImplementation(async (_env, owner, name) => ({
+        repoId: Number(name.replace("repo-", "")) + 1,
+        repoOwner: owner,
+        repoName: name,
+        defaultBranch: "main",
+      }));
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        trigger_type: "github_event",
+        event_type: "issue_comment.created",
+        schedule_cron: null,
+      });
+      const repositories = Array.from({ length: 25 }, (_, i) => ({
+        repoOwner: "acme",
+        repoName: `repo-${i}`,
+      }));
+
+      const res = await callRoute("POST", "/automations", {
+        body: {
+          name: "Command in every repo",
+          instructions: "Review the PR.",
+          triggerType: "github_event",
+          eventType: "issue_comment.created",
+          repositories,
+        },
+      });
+
+      expect(res.status).toBe(201);
+      expect(resolveRepoOrError).toHaveBeenCalledTimes(25);
+      expect(mockStore.bindRepositoryInserts).toHaveBeenCalledWith(
+        "generated-id",
+        repositories.map((repository, index) => ({
+          repo_owner: repository.repoOwner,
+          repo_name: repository.repoName,
+          repo_id: index + 1,
+          base_branch: "main",
+        })),
+        expect.any(Number)
+      );
+    });
+
+    it("refuses more repositories than a github_event automation may watch", async () => {
+      const res = await callRoute("POST", "/automations", {
+        body: {
+          name: "Too many repositories",
+          instructions: "Review the PR.",
+          triggerType: "github_event",
+          eventType: "issue_comment.created",
+          repositories: Array.from(
+            { length: MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES + 1 },
+            (_, i) => ({ repoOwner: "acme", repoName: `repo-${i}` })
+          ),
+        },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: `repositories: repositories must contain at most ${MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES} entries`,
+      });
+    });
+
+    it("still caps a schedule automation's fan-out at the repository limit", async () => {
+      const res = await callRoute("POST", "/automations", {
+        body: {
+          name: "Too wide",
+          scheduleCron: "0 9 * * *",
+          scheduleTz: "UTC",
+          instructions: "Run tests",
+          repositories: Array.from({ length: 11 }, (_, i) => ({
+            repoOwner: "acme",
+            repoName: `repo-${i}`,
+          })),
+        },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "At most 10 repositories and environments combined",
       });
     });
 
@@ -790,6 +934,95 @@ describe("automation create route", () => {
       expect(mockBatch).not.toHaveBeenCalled();
     });
 
+    it("stores the concurrent run limit of a scheduled automation, serialized by default", async () => {
+      mockStore.getById.mockResolvedValue(sampleRow);
+
+      const bounded = await callRoute("POST", "/automations", {
+        body: { ...validBody, maxConcurrentRuns: 10 },
+      });
+      expect(bounded.status).toBe(201);
+      expect(mockStore.bindAutomationInsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ max_concurrent_runs: 10 })
+      );
+
+      const serialized = await callRoute("POST", "/automations", { body: validBody });
+      expect(serialized.status).toBe(201);
+      expect(mockStore.bindAutomationInsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ max_concurrent_runs: 1 })
+      );
+    });
+
+    it("refuses a concurrent run limit above one on a non-schedule trigger but accepts one", async () => {
+      mockStore.getById.mockResolvedValue(sampleRow);
+      const webhookBody = {
+        name: "Inbound",
+        instructions: "Handle the payload.",
+        triggerType: "webhook",
+      };
+
+      const refused = await callRoute("POST", "/automations", {
+        body: { ...webhookBody, maxConcurrentRuns: 2 },
+      });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({
+        error: "maxConcurrentRuns above 1 is only valid for recurring schedule triggers",
+      });
+      expect(mockBatch).not.toHaveBeenCalled();
+
+      const accepted = await callRoute("POST", "/automations", {
+        body: { ...webhookBody, maxConcurrentRuns: 1 },
+      });
+      expect(accepted.status).toBe(201);
+    });
+
+    it("refuses a concurrent run limit above one on a one-shot schedule", async () => {
+      const { scheduleCron: _cron, ...body } = validBody;
+      const res = await callRoute("POST", "/automations", {
+        body: { ...body, scheduleOnceAt: Date.now() + 3_600_000, maxConcurrentRuns: 2 },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "maxConcurrentRuns above 1 is only valid for recurring schedule triggers",
+      });
+      expect(mockBatch).not.toHaveBeenCalled();
+    });
+
+    it("refuses cancelInProgress on a trigger other than a GitHub event", async () => {
+      const res = await callRoute("POST", "/automations", {
+        body: { ...validBody, cancelInProgress: true },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "cancelInProgress is only valid for GitHub event triggers",
+      });
+      expect(mockBatch).not.toHaveBeenCalled();
+    });
+
+    it("stores cancelInProgress off by default", async () => {
+      mockStore.getById.mockResolvedValue(sampleRow);
+
+      const res = await callRoute("POST", "/automations", {
+        body: { ...validBody, cancelInProgress: false },
+      });
+
+      expect(res.status).toBe(201);
+      expect(mockStore.bindAutomationInsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cancel_in_progress: 0 })
+      );
+    });
+
+    it("rejects a concurrent run limit outside 1 to 10", async () => {
+      for (const maxConcurrentRuns of [0, 11]) {
+        const res = await callRoute("POST", "/automations", {
+          body: { ...validBody, maxConcurrentRuns },
+        });
+        expect(res.status).toBe(400);
+      }
+      expect(mockBatch).not.toHaveBeenCalled();
+    });
+
     it("accepts a zero launch retry limit on a non-schedule trigger", async () => {
       mockStore.getById.mockResolvedValue(sampleRow);
 
@@ -808,6 +1041,67 @@ describe("automation create route", () => {
       );
     });
 
+    it.each([
+      ["a schedule trigger", { triggerType: "schedule" }],
+      [
+        "PR Closed",
+        {
+          triggerType: "github_event",
+          eventType: "pull_request.closed",
+          repositories: [{ repoOwner: "acme", repoName: "web-app" }],
+        },
+      ],
+      [
+        "Issue Opened",
+        {
+          triggerType: "github_event",
+          eventType: "issues.opened",
+          repositories: [{ repoOwner: "acme", repoName: "web-app" }],
+        },
+      ],
+    ])("refuses a commit status context on %s", async (_label, trigger) => {
+      const { scheduleCron: _cron, scheduleTz: _tz, ...eventBody } = validBody;
+      const base = trigger.triggerType === "schedule" ? validBody : eventBody;
+      const res = await callRoute("POST", "/automations", {
+        body: { ...base, ...trigger, commitStatusContext: "open-inspect" },
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error:
+          "commitStatusContext is only valid for GitHub PR Opened, PR Updated and PR Ready for Review triggers",
+      });
+      expect(mockStore.bindAutomationInsert).not.toHaveBeenCalled();
+    });
+
+    it("stores no commit status context by default", async () => {
+      mockStore.getById.mockResolvedValue(sampleRow);
+
+      const res = await callRoute("POST", "/automations", { body: validBody });
+
+      expect(res.status).toBe(201);
+      expect(mockStore.bindAutomationInsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ commit_status_context: null })
+      );
+    });
+
+    it("rejects a blank or overlong commit status context", async () => {
+      const { scheduleCron: _cron, scheduleTz: _tz, ...eventBody } = validBody;
+      for (const commitStatusContext of ["   ", "x".repeat(101)]) {
+        const res = await callRoute("POST", "/automations", {
+          body: {
+            ...eventBody,
+            triggerType: "github_event",
+            eventType: "pull_request.synchronize",
+            repositories: [{ repoOwner: "acme", repoName: "web-app" }],
+            commitStatusContext,
+          },
+        });
+        expect(res.status).toBe(400);
+      }
+      expect(mockStore.bindAutomationInsert).not.toHaveBeenCalled();
+    });
+
     it("rejects repo-less repo-scoped triggers", async () => {
       const res = await callRoute("POST", "/automations", {
         body: {
@@ -820,7 +1114,7 @@ describe("automation create route", () => {
 
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({
-        error: "Repository-scoped triggers require exactly one repository",
+        error: "GitHub event triggers require at least one repository",
       });
     });
 
@@ -843,6 +1137,43 @@ describe("automation create route", () => {
         error: 'Condition "workflow_name" does not apply to GitHub event pull_request.opened',
       });
       expect(mockStore.bindAutomationInsert).not.toHaveBeenCalled();
+    });
+
+    it("accepts a comment text condition on a comment event and refuses it elsewhere", async () => {
+      mockStore.getById.mockResolvedValue({
+        ...sampleRow,
+        trigger_type: "github_event",
+        event_type: "issue_comment.created",
+        schedule_cron: null,
+      });
+      const body = (eventType: string, pattern = "/custom-review") => ({
+        name: "Comment filter",
+        instructions: "Review the pull request.",
+        triggerType: "github_event",
+        eventType,
+        repositories: [{ repoOwner: "acme", repoName: "web-app" }],
+        triggerConfig: {
+          conditions: [{ type: "text_match", operator: "contains", value: { pattern } }],
+        },
+      });
+
+      expect(
+        (await callRoute("POST", "/automations", { body: body("issue_comment.created") })).status
+      ).toBe(201);
+
+      const wrongEvent = await callRoute("POST", "/automations", {
+        body: body("pull_request.opened"),
+      });
+      expect(wrongEvent.status).toBe(400);
+      expect(await wrongEvent.json()).toEqual({
+        error: 'Condition "text_match" does not apply to GitHub event pull_request.opened',
+      });
+
+      const emptyPattern = await callRoute("POST", "/automations", {
+        body: body("issue_comment.created", ""),
+      });
+      expect(emptyPattern.status).toBe(400);
+      expect(await emptyPattern.json()).toEqual({ error: "Text match pattern is required" });
     });
 
     it.each([
@@ -914,18 +1245,18 @@ describe("automation create route", () => {
       mockStore.getById.mockResolvedValue({ ...sampleRow, reasoning_effort: "high" });
 
       const res = await callRoute("POST", "/automations", {
-        body: { ...validBody, model: "anthropic/claude-sonnet-5-5", reasoningEffort: "high" },
+        body: { ...validBody, model: TEST_MODELS.reasoning, reasoningEffort: "high" },
       });
 
       expect(res.status).toBe(201);
       expect(mockStore.bindAutomationInsert).toHaveBeenCalledWith(
-        expect.objectContaining({ model: "anthropic/claude-sonnet-5-5", reasoning_effort: "high" })
+        expect.objectContaining({ model: TEST_MODELS.reasoning, reasoning_effort: "high" })
       );
     });
 
     it("returns 400 for invalid reasoning effort", async () => {
       const res = await callRoute("POST", "/automations", {
-        body: { ...validBody, model: "anthropic/claude-haiku-4-5", reasoningEffort: "xhigh" },
+        body: { ...validBody, model: TEST_MODELS.reasoning, reasoningEffort: "xhigh" },
       });
 
       expect(res.status).toBe(400);

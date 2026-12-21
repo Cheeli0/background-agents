@@ -66,10 +66,10 @@ at every global or repository level that explicitly selects Claude Agent. Settin
 model does not repair a repository's explicit Claude Agent selection. Alternatively, switch that
 level to OpenCode, or remove the repository harness override to inherit the global settings.
 
-Linear sessions are unattended, so on Claude Agent they follow the **Automated authentication**
-policy: with a default Claude account and that policy on **Use default**, Linear usage draws on the
-connected subscription; otherwise it uses `ANTHROPIC_API_KEY`. Switching the setting affects only
-new sessions; follow-ups on an existing issue session keep the harness it was created with.
+Linear sessions are unattended, so on Claude Agent they use the provider's **Default** connection:
+with a Claude account as the default, Linear usage draws on the connected subscription; with an API
+key as the default it uses that key. Changing the default affects only new sessions; follow-ups on
+an existing issue session keep the harness it was created with.
 
 ### Slack sessions
 
@@ -81,7 +81,7 @@ session, the user's App Home model and reasoning effort, the Slack **Default mod
 `DEFAULT_MODEL`.
 
 Slack does not fall back to OpenCode. If the session's harness cannot run the resolved model, the
-bot creates no session and, after its "Starting work..." message, replies in the thread:
+bot creates no session and replies in the thread:
 
 > Model "openai/gpt-6.2-sol" cannot run on the Claude Agent harness. Start your request with
 > `!model` and a model Claude Agent can run, or change your model or agent harness in the Slack
@@ -89,9 +89,9 @@ bot creates no session and, after its "Starting work..." message, replies in the
 
 App Home lists only models the user's harness can run. If the user's current model cannot run on it,
 the model picker shows "Choose a model" with no selection and says new requests are refused until a
-model is chosen. The App Home "Currently using" summary names the harness. The "Starting work..."
-acknowledgement never names the harness; it names the model and reasoning effort only when they
-differ from the user's App Home defaults.
+model is chosen. The App Home "Currently using" summary names the harness. The session's first plan
+message never names the harness; it names the model and reasoning effort only when they differ from
+the user's App Home defaults.
 
 When the workspace **Agent harness** is Claude Agent, a Slack **Default model** is required. The
 settings form disables **Save** until one is chosen, and the control plane rejects saving Claude
@@ -111,11 +111,11 @@ A `!reasoning`-only follow-up keeps the thread's session model, as a follow-up w
 even if an administrator has since disabled that model. The thread's harness was chosen to run that
 model, so the follow-up always runs.
 
-Slack sessions are unattended, so on Claude Agent they follow the **Automated authentication**
-policy. With a default Claude account and that policy on **Use default**, Slack usage draws on the
-connected subscription. With **No account (API key)**, it uses `ANTHROPIC_API_KEY`. This also
-applies when a user picks Claude Agent in App Home while the workspace harness is OpenCode, so set
-**No account (API key)** to keep all Slack sessions on the key.
+Slack sessions are unattended, so on Claude Agent they use the provider's **Default** connection.
+With a Claude account as the default, Slack usage draws on the connected subscription; with an API
+key as the default, it uses that key. This also applies when a user picks Claude Agent in App Home
+while the workspace harness is OpenCode, so make an API key the default to keep all Slack sessions
+on a key.
 
 If the bot cannot read the Slack settings, it treats the workspace harness as OpenCode; a user's App
 Home harness choice still applies. An Anthropic model on OpenCode needs `ANTHROPIC_API_KEY`, so a
@@ -138,12 +138,13 @@ image is rebuilt.
 
 ### Step 1: Connect a Claude account
 
-1. Open **Settings > Provider Accounts**.
-2. Choose **Add account > Claude**.
+1. Open **Settings > Model Providers**.
+2. In the **Anthropic / Claude** card, choose **Connect Claude subscription**.
 3. Either:
    - **Authorize in the browser** (the default): open the Anthropic consent page, grant access with
      the scope `user:inference`, copy the code Anthropic displays, and paste it back into the
-     dialog. The slot is created as **Claude account**; use **Rename** on it afterwards.
+     dialog. The slot is created as **Claude account**; use the pencil icon next to its name
+     afterwards.
    - **Paste a setup token instead**: run `claude setup-token` on a workstation signed in to the
      subscription, name the slot, and paste the printed `sk-ant-oat…` value.
 
@@ -153,23 +154,23 @@ the browser.
 
 A slot connected by **browser authorization** records the Claude account that granted it, when
 Anthropic returns an account id with the token. One Claude account has at most one slot: authorizing
-the same account again from **Add account** does not create a duplicate, it reconnects the existing
-slot and replaces its stored credential (a disabled slot is refused instead; enable or reconnect it
-explicitly), and a reconnect from a different Claude account is refused. A slot connected by
-**pasting a setup token** has no identity: Open-Inspect cannot tell two pasted tokens apart and does
-not de-duplicate them. A pasted slot adopts an identity the first time it is reconnected in the
-browser, unless that Claude account already has a slot. Once a slot has an identity it is
-reconnected in the browser only; the setup-token option is not offered for it, so the granting
-account is always verified. Neither kind can be verified against Anthropic on demand. Reconnecting
-replaces what Open-Inspect stores for that slot; it does not revoke the previous token at Anthropic
-(see the runbook below).
+the same account again with **Connect Claude subscription** does not create a duplicate, it
+reconnects the existing slot and replaces its stored credential (a disabled slot is refused instead;
+enable or reconnect it explicitly), and a reconnect from a different Claude account is refused. A
+slot connected by **pasting a setup token** has no identity: Open-Inspect cannot tell two pasted
+tokens apart and does not de-duplicate them. A pasted slot adopts an identity the first time it is
+reconnected in the browser, unless that Claude account already has a slot. Once a slot has an
+identity it is reconnected in the browser only; the setup-token option is not offered for it, so the
+granting account is always verified. Neither kind can be verified against Anthropic on demand.
+Reconnecting replaces what Open-Inspect stores for that slot; it does not revoke the previous token
+at Anthropic (see the runbook below).
 
 ### Step 2: Configure defaults
 
-Choose **Make default** on the Anthropic account in **Settings > Provider Accounts** if unattended
-Claude Agent sessions should use the subscription. Under **Automated sessions**, set **Automated
-authentication** to **No account (API key)** to keep automations on the platform key while
-interactive sessions pick the account.
+Choose **Make default** on the Anthropic account in **Settings > Model Providers** if Claude Agent
+sessions should use the subscription by default. To keep sessions on an API key instead, choose
+**Make default** on an Anthropic API key. The default applies to interactive and unattended sessions
+alike; select a specific account or key when creating a session or automation to override it.
 
 ### Step 3: Create a Claude Agent session
 
@@ -272,9 +273,15 @@ fix instead.
 ## Operational notes
 
 - **Cost.** The Claude harness reports the SDK's client-side cost estimate per turn (running total
-  at turn end minus the total at turn start, reset when the agent process restarts). Under a
-  subscription it is informational, but the session spend limit still applies to it as configured.
+  at turn end minus the total at turn start). A resumed agent process restores the running total, so
+  a reconnect keeps counting from the last turn. After a sandbox restart the restored total is not
+  known until the first turn ends, so that turn's cost is recorded as 0. Under a subscription the
+  estimate is informational, but the session spend limit still applies to it as configured.
   Unlimited is a blank limit in Settings (`null` in the API); `0` is rejected as a value.
+- **Tokens.** Turn token counts come from the SDK's per-model running totals (`modelUsage`), counted
+  the same way as cost, so they include Agent subagents and compaction. A result without them, and
+  the first turn after a sandbox restart, fall back to `usage`, which covers the main agent loop
+  only.
 - **Skills.** Managed skills and the bundled skills are staged under the per-sandbox
   `CLAUDE_CONFIG_DIR` (`~/.openinspect/claude/skills`); repository `.claude/` settings, hooks and
   agents load through `setting_sources=["user","project"]`, the same trust boundary as the
@@ -307,7 +314,7 @@ fix instead.
   servers.
 - **Sub-agents.** The child runs with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, so an `Agent` tool
   call returns only when its sub-agent has finished, and several sub-agents launched in one message
-  still run concurrently. This is the same contract as OpenCode's `task` tool, and the timeline
+  still run concurrently. This is the same contract as OpenCode's `subagent` tool, and the timeline
   groups the sub-agent's activity under it the same way. Background sub-agents would let the turn
   end before their work is done and deliver their findings on a later turn nobody reads; as a second
   guard, the harness ignores the result of any turn it did not submit.

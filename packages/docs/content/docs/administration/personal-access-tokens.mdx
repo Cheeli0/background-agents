@@ -1,10 +1,10 @@
 ---
 title: Govern access tokens
-description: Turn personal access tokens off, cap their lifetime, limit the permissions they may hold, and revoke any member's tokens.
+description: Turn personal access tokens, MCP, or OAuth sign-in off, choose which apps can sign in with OAuth, cap token lifetime, limit the permissions tokens may hold, and revoke any member's tokens.
 audience: admin
 owner: security
 status: published
-lastReviewed: "2026-10-30"
+lastReviewed: "2026-12-02"
 relatedCode:
   - packages/control-plane/src/routes/personal-access-token-admin.ts
   - packages/control-plane/src/db/personal-access-token-policy.ts
@@ -12,9 +12,12 @@ relatedCode:
   - packages/shared/src/types/personal-access-tokens.ts
   - packages/web/src/components/settings/personal-access-token-admin-settings.tsx
   - terraform/d1/migrations/0098_personal_access_token_policy.sql
+  - terraform/d1/migrations/0107_api_policy_mcp_enabled.sql
+  - terraform/d1/migrations/0108_oauth_sign_in.sql
+  - packages/control-plane/src/oauth/server.ts
 ---
 
-Members issue [personal access tokens](/integrations/personal-access-tokens) to let tools such as the [MCP server](/integrations/mcp-server) call OpenInspect as them. **Settings › Access token policy** lets you set the rules every token follows, and revoke any member's tokens.
+Members issue [personal access tokens](/integrations/personal-access-tokens) to let tools such as the [MCP server](/integrations/mcp-server) call OpenInspect as them, either in Settings or by signing an app such as an MCP client in with OAuth, which issues the app a token. **Settings › API policy** lets you set the rules every token follows, turn the hosted MCP server or OAuth sign-in off, choose which apps can sign in, and revoke any member's tokens.
 
 You need the **Manage personal access tokens** permission (`workspace.personal_access_tokens.manage`). Owners and Administrators have it; you can add it to a custom role, for example a security reviewer's, without granting member management.
 
@@ -22,19 +25,34 @@ You need the **Manage personal access tokens** permission (`workspace.personal_a
 
 The policy applies to existing tokens the moment you save it, not only to new ones:
 
-| Setting                          | Effect                                                                                                                                                                                                                                      |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Allow personal access tokens** | Off refuses every token at once and stops members creating new ones. Tokens are not revoked: turning it back on restores them.                                                                                                              |
-| **Longest lifetime**             | Tokens older than this stop working, even if they were issued for longer. New tokens cannot be issued for longer.                                                                                                                           |
-| **Permissions tokens may hold**  | Narrows every token's grant to these permissions, and new tokens cannot be granted others. Workspace administration permissions are never available. Allowing **Manage skills** also allows **Read skills**, which a token needs to use it. |
+| Setting                          | Effect                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Allow personal access tokens** | Off refuses every token at once and stops members creating new ones. Tokens are not revoked: turning it back on restores them.                                                                                                                                                                                                                      |
+| **Allow MCP clients**            | Off answers the MCP server at `/mcp` as though it did not exist. Tokens keep working with the API directly, including those apps received by signing in. The setting shows the server's URL to give members.                                                                                                                                        |
+| **Allow OAuth sign-in**          | Lets members sign in the apps listed below, which issues each app a token for the API. MCP clients sign in this way, so it stays on while they are allowed. Off refuses sign-in and every token an app received by signing in, everywhere; tokens members made in Settings keep working.                                                            |
+| **Apps that can sign in**        | The apps, MCP clients among them, members can sign in with OAuth, each named by the URL of its client ID metadata document. **Claude (default)** allows claude.ai, Claude Desktop and mobile, and Claude Code. OpenInspect fetches only the documents listed here, and only from public hostnames. Removing an app stops the tokens it was issued.  |
+| **Longest lifetime**             | Tokens older than this stop working, even if they were issued for longer. New tokens cannot be issued for longer.                                                                                                                                                                                                                                   |
+| **Permissions tokens may hold**  | Narrows every token's grant to these permissions, and new tokens cannot be granted others. Workspace administration permissions are never available. Allowing **Manage skills** also allows **Read skills**, which a token needs to use it, and allowing **Collaborate in sessions** or **Manage session lifecycle** also allows **Read sessions**. |
+
+A token an app receives by signing in is an ordinary token: the lifetime cap and permission ceiling apply to it, the member chooses its permissions and lifetime when they allow the app, and it is listed and revoked like any other. Apps sign in with a client ID metadata document only; there is no dynamic client registration, and no refresh token, so an app signs in again when its token expires.
+
+### Sign-in needs reachable URLs
+
+OAuth sign-in uses the web app's public URL (`WEB_APP_URL`): the web app's origin serves `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/mcp`, the consent page at `/oauth/authorize`, the token endpoint at `/oauth/token`, and the MCP server at `/mcp` (forwarding to the control plane). Sign-in is unavailable unless the control plane knows `WEB_APP_URL`.
+
+Hosted Claude apps fetch these from Anthropic's servers, not the member's browser. Anything in front of the web app that challenges unauthenticated requests, such as Vercel deployment protection or Cloudflare Access, breaks sign-in; leave the metadata and token paths reachable, and allow Anthropic's outbound addresses through any firewall. Anthropic publishes them on its [IP addresses page](https://platform.claude.com/docs/en/api/ip-addresses) and says they will not change without notice; when this page was written they were the IPv4 ranges `160.79.104.0/21` and `153.61.208.0/20`.
 
 Turning tokens off is the fastest response to a suspected leak when you do not know which token leaked. Every policy change is recorded in the [audit log](/administration/audit-log) with the settings before and after, and saving refuses to overwrite a change someone else made since you loaded the page.
 
+## What a token reaches
+
+A token acts within its permissions, but its owner's role still decides which resources it sees. A workspace owner can see every member's private sessions, so a workspace owner's token with **Read sessions** and **Manage session lifecycle** can stop, archive, unarchive, or rename another member's private session. This is the only token write that reaches another member's private session. Each such action is recorded in the audit log as the token's request and as a break-glass access to a private session. Administrators cannot see private sessions, and neither can their tokens. Workspace owners who do not want their assistants to act on members' private sessions should issue tokens without **Manage session lifecycle**, or you can leave it out of **Permissions tokens may hold**.
+
 ## Members' tokens
 
-The same page lists every member's tokens, newest first, with each token's owner, permissions, last use, and expiry. It never shows a token's value; OpenInspect stores only a hash.
+The same page lists every member's tokens, newest first, with each token's owner, permissions, last use, and expiry. A token issued to an app that signed in is marked **Issued to** with the host serving the app's client ID metadata document, such as `claude.ai`. It never shows a token's value; OpenInspect stores only a hash.
 
 - **Revoke** stops one token immediately.
 - **Revoke all of a member's tokens** stops every token that member holds, for example when a laptop is lost. It checks again until no token is left, so tokens created while it runs are revoked too, but one created after its last check is not. If someone may still be creating tokens as the member, suspend the member first.
 
-Revocations are recorded in the audit log with you as the actor and the member as the target. A member's tokens are also refused while the member is suspended, and deleted with the member's account.
+Revocations are recorded in the audit log with you as the actor and the member as the target, and name the app for a token an app received. A member's tokens are also refused while the member is suspended, and deleted with the member's account.

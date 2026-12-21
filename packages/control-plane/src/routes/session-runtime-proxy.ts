@@ -15,7 +15,7 @@ import {
 import { z } from "zod";
 import { UserStore } from "../db/user-store";
 import { SessionIndexStore } from "../db/session-index";
-import { checkSessionAccess } from "@open-inspect/shared";
+import { checkSessionAccess, type SessionCapabilities } from "@open-inspect/shared";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { TeamMembershipStore } from "../db/team-memberships";
 import {
@@ -24,7 +24,6 @@ import {
   viewerFromContext,
 } from "../authorization/session-admission";
 import { resolverDecides } from "../authorization/teams-enforcement";
-import type { SubscriptionProviderId } from "@open-inspect/shared/types/provider-accounts";
 import { SessionInternalPaths, type SessionInternalPath } from "../session/contracts";
 import type { Env } from "../types";
 import {
@@ -35,7 +34,6 @@ import {
   requireSession,
   SCM_AGNOSTIC_SANDBOX_FALLBACK_ROUTE,
   SCM_AGNOSTIC_HANDLER_AUTHENTICATED_ROUTE,
-  SCM_AGNOSTIC_SANDBOX_ROUTE,
   SCM_AGNOSTIC_HUMAN_USER_ROUTE,
   SCM_AGNOSTIC_USER_OR_SERVICE_ROUTE,
   SCM_CREDENTIALS_ROUTE,
@@ -87,22 +85,6 @@ function simpleProxy(config: SimpleProxyConfig): ProxyHandler {
     }
 
     return response;
-  };
-}
-
-function legacyTokenRefresh(
-  provider: SubscriptionProviderId,
-  internalPath: SessionInternalPath
-): ProxyHandler {
-  return async (_request, _env, params, ctx) => {
-    const binding = await new SessionIndexStore(ctx.db).getProviderAuthForProvider(
-      params.id,
-      provider
-    );
-    if (binding?.authMode !== "legacy_scoped_oauth") {
-      return error("Session does not use legacy scoped OAuth for this provider", 409);
-    }
-    return ctx.sessionRuntime.fetch(params.id, internalPath, { method: "POST" });
   };
 }
 
@@ -183,6 +165,26 @@ async function handleParticipantProfiles(
   return Response.json({ profiles } satisfies SessionParticipantProfilesResponse);
 }
 
+/**
+ * The capabilities a snapshot reports, limited for a token to what the routes that accept tokens
+ * let it do: read, prompt, and stop, archive, unarchive, or rename. Sandbox, deletion, and sharing
+ * routes refuse tokens whatever the grant holds, so reporting them would tell a client it can do
+ * what it cannot.
+ */
+function tokenReachableCapabilities(
+  capabilities: SessionCapabilities,
+  viaToken: boolean
+): SessionCapabilities {
+  if (!viaToken) return capabilities;
+  return {
+    ...capabilities,
+    canDelete: false,
+    canSandbox: false,
+    canManageCollaborators: false,
+    canChangeVisibility: false,
+  };
+}
+
 async function handleSessionSnapshot(
   _request: Request,
   env: Env,
@@ -213,9 +215,15 @@ async function handleSessionSnapshot(
     ctx.sessionAdmission?.row.collaboratorIds ??
     (await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId));
   const accessRow = { ...row, ownerUserId: row.userId ?? null, collaboratorIds: collaborators };
-  const sandboxAllowed = resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
-    ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
-    : ctx.authorization?.permissions.includes("sessions.sandbox_access");
+  // Sandbox URLs carry the agent's full authority, and the routes that hand them out
+  // (`sandbox-access`, `tunnel-urls`) refuse tokens, so a token never reads them here either,
+  // whatever it was granted.
+  const viaToken = ctx.principal?.kind === "personal-access-token";
+  const sandboxAllowed =
+    !viaToken &&
+    (resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
+      ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
+      : ctx.authorization?.permissions.includes("sessions.sandbox_access"));
   const snapshot = sandboxAllowed ? parsed.data : redactSessionSnapshotSandboxAccess(parsed.data);
   snapshot.session = {
     ...snapshot.session,
@@ -223,7 +231,10 @@ async function handleSessionSnapshot(
     ownerTeamId: row.ownerTeamId,
     visibility: row.visibility,
     collaborators: [...collaborators],
-    capabilities: effectiveSessionCapabilities(viewer, accessRow, teamsEnforcementMode(ctx, env)),
+    capabilities: tokenReachableCapabilities(
+      effectiveSessionCapabilities(viewer, accessRow, teamsEnforcementMode(ctx, env)),
+      viaToken
+    ),
   };
   const headers = new Headers(response.headers);
   headers.delete("Content-Length");
@@ -350,10 +361,14 @@ async function handleBudgetUpdate(
   });
 }
 
-/** Every proxied session operation, by the name its route is known by. */
-const LIFECYCLE = admit({
+/**
+ * Admission for renaming, archiving, and unarchiving a session: session lifecycle, open to
+ * personal access tokens granted `sessions.lifecycle`.
+ */
+const LIFECYCLE_WITH_TOKENS = admit({
   ...GITHUB_USER_OR_SERVICE_ROUTE,
   authorization: requireSession("lifecycle"),
+  personalAccessTokens: "accept",
 });
 
 export const sessionRuntimeProxyRoutes = new Hono<ControlPlaneHonoEnv>();
@@ -368,7 +383,11 @@ sessionRuntimeProxyRoutes.get(
 );
 sessionRuntimeProxyRoutes.get(
   "/sessions/:id",
-  admit({ ...SCM_AGNOSTIC_HUMAN_USER_ROUTE, authorization: requireSession("read") }),
+  admit({
+    ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+    authorization: requireSession("read"),
+    personalAccessTokens: "accept",
+  }),
   (c) => dispatchSession(c, handleSessionSnapshot)
 );
 sessionRuntimeProxyRoutes.post(
@@ -378,6 +397,7 @@ sessionRuntimeProxyRoutes.post(
     authorization: requireSession("lifecycle", {
       actorlessGrants: [{ service: "linear-bot" }],
     }),
+    personalAccessTokens: "accept",
   }),
   (c) =>
     dispatchSession(
@@ -437,7 +457,12 @@ sessionRuntimeProxyRoutes.get(
   "/sessions/:id/messages",
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
-    authorization: requireSession("read"),
+    authorization: requireSession("read", {
+      // slack-bot: reads whether a Slack prompt is still queued or running
+      // before it clears the thread's Slack status, from a completion or a stop
+      // event, with no actor to assert. Only as a channel-scoped publication read.
+      actorlessGrants: [{ service: "slack-bot", slackPostOnly: true }],
+    }),
     personalAccessTokens: "accept",
   }),
   (c) =>
@@ -453,16 +478,6 @@ sessionRuntimeProxyRoutes.post(
     authorization: requireSession("collaborate"),
   }),
   (c) => dispatchSession(c, handleCreatePR)
-);
-sessionRuntimeProxyRoutes.post(
-  "/sessions/:id/openai-token-refresh",
-  admit({ ...SCM_AGNOSTIC_SANDBOX_ROUTE, authorization: NO_AUTHORIZATION }),
-  (c) => dispatchSession(c, legacyTokenRefresh("openai", SessionInternalPaths.openaiTokenRefresh))
-);
-sessionRuntimeProxyRoutes.post(
-  "/sessions/:id/xai-token-refresh",
-  admit({ ...SCM_AGNOSTIC_SANDBOX_ROUTE, authorization: NO_AUTHORIZATION }),
-  (c) => dispatchSession(c, legacyTokenRefresh("xai", SessionInternalPaths.xaiTokenRefresh))
 );
 sessionRuntimeProxyRoutes.post(
   "/sessions/:id/scm-credentials",
@@ -485,13 +500,13 @@ sessionRuntimeProxyRoutes.get(
       simpleProxy({ internalPath: SessionInternalPaths.tunnelUrls, runtimeMethod: "GET" })
     )
 );
-sessionRuntimeProxyRoutes.patch("/sessions/:id/title", LIFECYCLE, (c) =>
+sessionRuntimeProxyRoutes.patch("/sessions/:id/title", LIFECYCLE_WITH_TOKENS, (c) =>
   dispatchSession(c, lifecycleProxy(SessionInternalPaths.updateTitle))
 );
-sessionRuntimeProxyRoutes.post("/sessions/:id/archive", LIFECYCLE, (c) =>
+sessionRuntimeProxyRoutes.post("/sessions/:id/archive", LIFECYCLE_WITH_TOKENS, (c) =>
   dispatchSession(c, lifecycleProxy(SessionInternalPaths.archive))
 );
-sessionRuntimeProxyRoutes.post("/sessions/:id/unarchive", LIFECYCLE, (c) =>
+sessionRuntimeProxyRoutes.post("/sessions/:id/unarchive", LIFECYCLE_WITH_TOKENS, (c) =>
   dispatchSession(c, lifecycleProxy(SessionInternalPaths.unarchive))
 );
 sessionRuntimeProxyRoutes.patch(

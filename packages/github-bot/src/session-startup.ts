@@ -11,14 +11,27 @@ import {
   checkSenderPermission,
 } from "./github-auth";
 import { resolveSessionTarget } from "./session-target";
-import { createSession, sendPrompt } from "./session-client";
+import { supersedeInFlightReview } from "./review-supersession";
+import { failReviewStart, startReviewStatus } from "./review-status";
+import { createSession, PromptDeliveryError, sendPrompt } from "./session-client";
 import { getGitHubConfig, type ResolvedGitHubConfig } from "./utils/integration-config";
+import { isAdditionalTriggerUser } from "./utils/trigger-users";
 import { resolveModelSelection } from "./model-selection";
 import type { ParseInlinePromptFlagsResult } from "@open-inspect/shared/inline-prompt-flags";
+import { REVIEW_SUPERSEDED_CODE } from "@open-inspect/shared/types/session-api";
 
 export type HandlerResult =
   | { outcome: "processed"; session_id: string; message_id: string; handler_action: string }
   | { outcome: "skipped"; skip_reason: string };
+
+/**
+ * Prompt refusals that mean a newer review of the same pull request displaced this one: the
+ * control plane's fence for a displaced review, or the session already cancelled.
+ */
+const SUPERSEDED_PROMPT_CODES: ReadonlySet<string> = new Set([
+  REVIEW_SUPERSEDED_CODE,
+  "SESSION_NOT_PROMPTABLE",
+]);
 
 const githubRouteResponseSchema = z.discriminatedUnion("via", [
   z.object({ via: z.literal("workspace"), teamId: z.null() }),
@@ -112,7 +125,9 @@ async function resolveCallerGating(
     userAgent,
   });
 
-  if (config.allowedTriggerUsers === null) {
+  // A listed additional trigger user skips the permission lookup, which can never pass for a
+  // GitHub App's bot login: GitHub reports an App's collaborator permission as `none`.
+  if (config.allowedTriggerUsers === null && !isAdditionalTriggerUser(config, senderLogin)) {
     const { hasPermission, error } = await checkSenderPermission(
       ghToken,
       owner,
@@ -150,6 +165,8 @@ export async function startSession(
     reactionPath: string;
     /** `!model` / `!reasoning` flags parsed from the triggering comment, if any. */
     inlineFlags?: ParseInlinePromptFlagsResult;
+    /** A review's pull request head: the commit its `open-inspect/review` status is written on. */
+    headSha?: string;
     buildPrompt: (config: ResolvedGitHubConfig) => string;
   }
 ): Promise<HandlerResult> {
@@ -252,11 +269,14 @@ export async function startSession(
         const { status, code, body } = creation;
         if (
           (status === 403 && code === "not_member") ||
-          (status === 409 && (code === "target_team_missing_grant" || code === "team_archived"))
+          (status === 409 && (code === "target_team_missing_grant" || code === "team_archived")) ||
+          // Auto-review is always workspace-level, so this refusal is not the PR author's to fix.
+          (status === 400 && code === "team_required" && action !== "auto_review")
         ) {
           // A PR comment must not disclose secondary repositories from the environment.
           const triggerRepo = `${owner}/${repoName}`;
           const comment = {
+            team_required: `I couldn't start a session because this workspace requires every session to belong to a team, and I couldn't choose one of your teams for \`${triggerRepo}\`. Ask a team lead or workspace administrator to add you to a team with access to this repository. If you already belong to more than one, start a session for this repository from the team you want to use, then try again.`,
             not_member:
               "I couldn't start a session because you are not a member of the target team. Ask a team lead to add you, then try again.",
             target_team_missing_grant: `I couldn't start a session because the target team is missing a required repository grant to work on \`${triggerRepo}\`. Ask a team lead or workspace administrator to review the team's repository and environment grants, then try again.`,
@@ -279,6 +299,23 @@ export async function startSession(
           }
           return { outcome: "skipped", skip_reason: code };
         }
+        if (
+          (code === "provider_not_connected" || code === "provider_selection_unavailable") &&
+          creation.message
+        ) {
+          // The control plane names the provider or connection and where to fix it.
+          const posted = await postIssueComment(
+            ghToken,
+            `https://api.github.com/repos/${repositoryPath}/issues/${pullNumber}/comments`,
+            `I couldn't start a session. ${creation.message}`,
+            userAgent
+          );
+          if (!posted) {
+            log.warn("session.refusal_comment_failed", { ...meta, code });
+            throw new Error(`Session refusal comment failed: ${code}`);
+          }
+          return { outcome: "skipped", skip_reason: code };
+        }
         throw new Error(`Session creation failed: ${status} ${body}`);
       }
       const { sessionId } = creation;
@@ -291,11 +328,95 @@ export async function startSession(
         inline_model_override: modelSelection.overridden,
       });
 
+      const isReview = action === "review" || action === "auto_review";
+      // Written before supersession cancels the previous review, so that review's completion
+      // finds this one's status on a shared head and leaves it alone.
+      const statusTarget =
+        isReview && params.headSha
+          ? {
+              ghToken,
+              userAgent,
+              repositoryId: repo.id,
+              repoOwner: owner,
+              repoName,
+              repositoryPath,
+              headSha: params.headSha,
+              sessionId,
+            }
+          : undefined;
+      const callbackContext = statusTarget
+        ? await startReviewStatus(env, log, statusTarget, meta)
+        : undefined;
+      if (isReview) {
+        // Best effort: a review must still run when the previous one cannot be
+        // cancelled, or when supersession itself is unavailable.
+        try {
+          const supersession = await supersedeInFlightReview(env, traceId, {
+            sessionId,
+            repositoryId: repo.id,
+            pullNumber,
+          });
+          log.info("review.superseded_previous", {
+            ...meta,
+            session_id: sessionId,
+            cancelled_session_ids: supersession.cancelledSessionIds,
+            cancel_pending_session_ids: supersession.cancelPendingSessionIds,
+          });
+        } catch (err) {
+          log.warn("review.supersession_failed", {
+            ...meta,
+            session_id: sessionId,
+            error: err instanceof Error ? err : new Error(String(err)),
+          });
+        }
+      }
+
       const prompt = params.buildPrompt(config);
-      const messageId = await sendPrompt(env, traceId, sessionId, {
-        content: prompt,
-        authorId: `github:${sender.id}`,
-      });
+      let messageId: string;
+      try {
+        messageId = await sendPrompt(env, traceId, sessionId, {
+          content: prompt,
+          authorId: `github:${sender.id}`,
+          callbackContext,
+        });
+      } catch (err) {
+        // A prompt that never arrived has no completion to replace its pending status, so close
+        // it out here. failReviewStart leaves a newer review's status on a shared head alone, and
+        // a status this prompt's own completion already replaced. When the error hid a prompt the
+        // control plane did accept, its completion replaces this failure in turn.
+        if (statusTarget && callbackContext) {
+          await failReviewStart(env, log, statusTarget, meta);
+        }
+        if (
+          isReview &&
+          err instanceof PromptDeliveryError &&
+          err.status === 409 &&
+          err.code !== undefined &&
+          SUPERSEDED_PROMPT_CODES.has(err.code)
+        ) {
+          log.info("review.superseded", { ...meta, session_id: sessionId, code: err.code });
+          return { outcome: "skipped", skip_reason: "review_superseded" };
+        }
+        if (
+          err instanceof PromptDeliveryError &&
+          err.code === "provider_not_connected" &&
+          err.refusal
+        ) {
+          // The control plane names the provider and where to connect it.
+          const posted = await postIssueComment(
+            ghToken,
+            `https://api.github.com/repos/${repositoryPath}/issues/${pullNumber}/comments`,
+            `I couldn't start a session. ${err.refusal}`,
+            userAgent
+          );
+          if (!posted) {
+            log.warn("session.refusal_comment_failed", { ...meta, code: err.code });
+            throw new Error(`Session refusal comment failed: ${err.code}`);
+          }
+          return { outcome: "skipped", skip_reason: err.code };
+        }
+        throw err;
+      }
       log.info("prompt.sent", {
         ...meta,
         session_id: sessionId,

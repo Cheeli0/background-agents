@@ -56,6 +56,38 @@ const TERMINAL_MESSAGE_PROJECTION_TABLE_SQL = `CREATE TABLE IF NOT EXISTS termin
   next_attempt_at INTEGER NOT NULL
 );`;
 
+/**
+ * The original messages a batched turn delivers, the lead's included (position 0). The lead's
+ * `messages` row carries the merged prompt; absorbed rows are deleted, and their identities stay
+ * here so a retried request or webhook resolves to the lead instead of queueing twice. Only
+ * absorbed members carry dedupe and attempt-limit keys: the lead's live on its own row.
+ */
+const MESSAGE_BATCH_MEMBERS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS message_batch_members (
+  member_id TEXT PRIMARY KEY,
+  lead_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  author_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  content TEXT NOT NULL,
+  attachments TEXT,
+  origin_context TEXT,
+  client_request_id TEXT,
+  request_fingerprint TEXT,
+  autofix_feedback_key TEXT,
+  autofix_pr_key TEXT,
+  created_at INTEGER NOT NULL
+)`;
+
+const MESSAGE_BATCH_MEMBERS_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_message_batch_members_lead ON message_batch_members(lead_id, position);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_message_batch_members_client_request_id
+ON message_batch_members(client_request_id) WHERE client_request_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_message_batch_members_autofix_feedback
+ON message_batch_members(autofix_feedback_key) WHERE autofix_feedback_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_message_batch_members_autofix_pr_created
+ON message_batch_members(autofix_pr_key, created_at) WHERE autofix_pr_key IS NOT NULL;
+`;
+
 const STEP_USAGE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS step_usage (
   id TEXT PRIMARY KEY,
   message_id TEXT,
@@ -74,6 +106,11 @@ const STEP_USAGE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS step_usage (
   task_call_id TEXT,
   reason TEXT,
   created_at INTEGER NOT NULL
+)`;
+
+const SESSION_COST_DAILY_TABLE_SQL = `CREATE TABLE IF NOT EXISTS session_cost_daily (
+  day_index INTEGER PRIMARY KEY,
+  cost_usd REAL NOT NULL
 )`;
 
 export const SCHEMA_SQL = `
@@ -154,7 +191,7 @@ CREATE TABLE IF NOT EXISTS messages (
   author_id TEXT NOT NULL,
   author_canonical_user_id TEXT,                    -- Author's account when queued; NULL for Autofix turns and authors without one
   content TEXT NOT NULL,
-  source TEXT NOT NULL,                             -- 'web', 'slack', 'extension', 'github'
+  source TEXT NOT NULL,                             -- MessageSource: 'web', 'slack', 'github', 'api', ...
   model TEXT,                                       -- LLM model for this specific message (per-message override)
   reasoning_effort TEXT,                            -- Per-message reasoning effort override
   attachments TEXT,                                 -- JSON array
@@ -174,6 +211,9 @@ CREATE TABLE IF NOT EXISTS messages (
   FOREIGN KEY (author_id) REFERENCES participants(id)
 );
 
+-- Original messages merged into a batched turn
+${MESSAGE_BATCH_MEMBERS_TABLE_SQL};
+
 -- Agent event log (tool calls, tokens, errors)
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -186,6 +226,9 @@ CREATE TABLE IF NOT EXISTS events (
 
 -- Per-step usage, distinct from the timeline and from cumulative session cost.
 ${STEP_USAGE_TABLE_SQL};
+
+-- Session cost per UTC day it was incurred (day index = epoch ms / 86400000).
+${SESSION_COST_DAILY_TABLE_SQL};
 
 -- Artifacts (PRs, screenshots, video recordings, preview URLs)
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -288,10 +331,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_events_timeline_sequence ON events(timelin
 CREATE INDEX IF NOT EXISTS idx_step_usage_message ON step_usage(message_id);
 CREATE INDEX IF NOT EXISTS idx_step_usage_created ON step_usage(created_at, id);
 CREATE INDEX IF NOT EXISTS idx_participants_user ON participants(user_id);
-`;
+${MESSAGE_BATCH_MEMBERS_INDEXES_SQL}`;
 
 import { createLogger } from "../logger";
 import type { SqlStorage } from "./sql-storage";
+import { MS_PER_DAY } from "../db/utc-day";
 
 const schemaLog = createLogger("schema");
 
@@ -822,6 +866,26 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
       env TEXT NOT NULL,
       expires_at INTEGER NOT NULL
     )`,
+  },
+  {
+    id: 61,
+    description: "Book session cost per UTC day, seeding prior cost on the creation day",
+    run: (sql) => {
+      sql.exec(SESSION_COST_DAILY_TABLE_SQL);
+      sql.exec(
+        `INSERT INTO session_cost_daily (day_index, cost_usd)
+         SELECT created_at / ${MS_PER_DAY}, total_cost FROM session WHERE total_cost > 0
+         ON CONFLICT (day_index) DO NOTHING`
+      );
+    },
+  },
+  {
+    id: 62,
+    description: "Keep the original messages a batched turn delivers",
+    run: (sql) => {
+      sql.exec(MESSAGE_BATCH_MEMBERS_TABLE_SQL);
+      sql.exec(MESSAGE_BATCH_MEMBERS_INDEXES_SQL);
+    },
   },
   // Fork-only migrations use ids from 10001 so they never take an id upstream
   // will assign. On an upstream sync, keep them after upstream's entries.

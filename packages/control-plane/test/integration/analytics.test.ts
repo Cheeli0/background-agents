@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import type {
@@ -10,11 +11,17 @@ import type {
 } from "@open-inspect/shared/types/analytics";
 import type { SpawnSource } from "@open-inspect/shared/types/sessions";
 import type { HarnessId } from "@open-inspect/shared/harnesses";
-import { SessionIndexStore } from "../../src/db/session-index";
+import {
+  SessionIndexStore,
+  type SessionDailyCost,
+  type SessionDailyTurnOutcome,
+  type SessionFailedTurn,
+} from "../../src/db/session-index";
 import { TeamMembershipStore } from "../../src/db/team-memberships";
 import { SessionRunStore } from "../../src/db/session-run-store";
 import { AnalyticsStore } from "../../src/db/analytics-store";
 import { AnalyticsDashboardStore } from "../../src/db/analytics-dashboard-store";
+import { MS_PER_DAY } from "../../src/db/utc-day";
 import { cleanD1Tables } from "./cleanup";
 import { routeRequest, serviceFetch, serviceRequestHeaders } from "./helpers";
 
@@ -43,6 +50,7 @@ async function seedSession(
     visibility?: "workspace" | "team" | "private";
     parentSessionId?: string;
     spawnSource?: SpawnSource;
+    githubReview?: boolean;
     harness?: HarnessId;
     automationId?: string;
     model?: string;
@@ -54,6 +62,9 @@ async function seedSession(
     messageCount: number;
     prCount: number;
     tokens?: AnalyticsTokenTotals;
+    dailyCosts?: SessionDailyCost[];
+    dailyTurnOutcomes?: SessionDailyTurnOutcome[];
+    failedTurns?: SessionFailedTurn[];
   }
 ): Promise<void> {
   await store.create({
@@ -63,7 +74,7 @@ async function seedSession(
     title: input.id,
     repoOwner: input.repoOwner,
     repoName: input.repoName,
-    model: input.model ?? "anthropic/claude-haiku-4-5",
+    model: input.model ?? TEST_MODELS.default,
     harness: input.harness,
     automationId: input.automationId,
     reasoningEffort: null,
@@ -74,6 +85,7 @@ async function seedSession(
     scmLogin: input.scmLogin,
     userId: input.userId,
     parentSessionId: input.parentSessionId,
+    githubReview: input.githubReview,
     createdAt: input.createdAt,
     updatedAt: input.updatedAt,
   });
@@ -88,6 +100,9 @@ async function seedSession(
     reasoningTokens: input.tokens?.reasoningTokens ?? 0,
     cacheReadTokens: input.tokens?.cacheReadTokens ?? 0,
     cacheWriteTokens: input.tokens?.cacheWriteTokens ?? 0,
+    dailyCosts: input.dailyCosts ?? [],
+    dailyTurnOutcomes: input.dailyTurnOutcomes ?? [],
+    failedTurns: input.failedTurns ?? [],
   });
 }
 
@@ -1292,7 +1307,7 @@ describe("Analytics API", () => {
     expect(snapshot.window.scope).toBe("agent");
     expect(snapshot.summary.totalSessions).toBe(1);
     expect(snapshot.breakdowns.model.entries[0]).toMatchObject({
-      key: "anthropic/claude-haiku-4-5",
+      key: TEST_MODELS.default,
       sessions: 1,
     });
     expect(snapshot.breakdowns.harness.entries[0]).toMatchObject({
@@ -1300,7 +1315,7 @@ describe("Analytics API", () => {
       displayName: "OpenCode",
     });
     expect(snapshot.breakdowns.provider.entries[0]).toMatchObject({
-      key: "anthropic",
+      key: "noop",
       subscriptionSessions: 0,
     });
     expect(snapshot.breakdowns.automation.entries).toEqual([]);
@@ -1410,16 +1425,19 @@ describe("Analytics API", () => {
         .bind(id, provider, now, now)
         .run();
     }
-    await env.DB.prepare(
-      "UPDATE session_model_provider_auth SET auth_mode = 'provider_account', provider_account_id = ? WHERE session_id = ? AND provider = ?"
-    )
-      .bind("openai-account", "first", "openai")
-      .run();
-    await env.DB.prepare(
-      "UPDATE session_model_provider_auth SET auth_mode = 'provider_account', provider_account_id = ? WHERE session_id = ? AND provider = ?"
-    )
-      .bind("xai-account", "first", "xai")
-      .run();
+    // Sessions only get provider auth rows for explicit selections.
+    for (const [accountId, provider] of [
+      ["openai-account", "openai"],
+      ["xai-account", "xai"],
+    ] as const) {
+      await env.DB.prepare(
+        `INSERT INTO session_model_provider_auth
+           (session_id, provider, auth_mode, provider_account_id, selection_source, created_at)
+         VALUES ('first', ?, 'provider_account', ?, 'explicit', ?)`
+      )
+        .bind(provider, accountId, now)
+        .run();
+    }
     for (const by of ["model", "harness", "spawnSource", "automation", "provider"] as const) {
       const response = await serviceFetch(`https://test.local/analytics/breakdown?by=${by}`);
       expect(response.status).toBe(200);
@@ -1462,5 +1480,264 @@ describe("Analytics API", () => {
     ).json<AnalyticsDashboardResponse>();
     expect(dashboard.breakdowns.provider).toEqual(providers);
     expect(dashboard.breakdowns.model).toEqual(models);
+  });
+
+  it("books spend on the day incurred, attributed to the root's source, against the previous window", async () => {
+    const store = new SessionIndexStore(env.DB);
+    const day = 20_000;
+    await env.DB.prepare(
+      `INSERT INTO automations
+      (id, name, instructions, trigger_type, schedule_tz, model, enabled, consecutive_failures, created_by, created_at, updated_at)
+      VALUES ('daily', 'Daily', 'Test', 'schedule', 'UTC', 'openai/gpt-5', 1, 0, 'test-user', 1, 1)`
+    ).run();
+    const sessions: Array<{
+      id: string;
+      spawnSource: SpawnSource;
+      parentSessionId?: string;
+      githubReview?: boolean;
+      automationId?: string;
+      visibility?: "private";
+      days: Array<[number, number]>;
+    }> = [
+      {
+        id: "web",
+        spawnSource: "user",
+        days: [
+          [day - 6, 100],
+          [day + 1, 5],
+          [day + 4, 2],
+          [day + 10, 1],
+        ],
+      },
+      { id: "web-child", spawnSource: "agent", parentSessionId: "web", days: [[day + 5, 0.5]] },
+      { id: "review", spawnSource: "github-bot", githubReview: true, days: [[day + 4, 3]] },
+      { id: "mention", spawnSource: "github-bot", githubReview: false, days: [[day + 6, 1]] },
+      { id: "auto", spawnSource: "automation", automationId: "daily", days: [[day + 3, 4]] },
+      { id: "hidden", spawnSource: "user", visibility: "private", days: [[day + 4, 50]] },
+    ];
+    for (const session of sessions) {
+      await seedSession(store, {
+        ...session,
+        repoOwner: null,
+        repoName: null,
+        scmLogin: null,
+        status: "completed",
+        createdAt: day * MS_PER_DAY,
+        updatedAt: day * MS_PER_DAY,
+        totalCost: session.days.reduce((sum, [, cost]) => sum + cost, 0),
+        activeDurationMs: 0,
+        messageCount: 0,
+        prCount: 0,
+        dailyCosts: session.days.map(([dayIndex, costUsd]) => ({ dayIndex, costUsd })),
+        dailyTurnOutcomes: [],
+        failedTurns: [],
+      });
+    }
+    const dashboard = new AnalyticsDashboardStore(env.DB, { kind: "service", teamId: null }, "on");
+    const endAt = (day + 10) * MS_PER_DAY + 3_600_000;
+    const window = { days: 7 as const, startAt: endAt - 7 * MS_PER_DAY, endAt };
+
+    const all = (await dashboard.get({ ...window, scope: "all" })).spend;
+    const human = (await dashboard.get({ ...window, scope: "human" })).spend;
+
+    const date = (offset: number) =>
+      new Date((day + offset) * MS_PER_DAY).toISOString().slice(0, 10);
+    expect(all.daily).toEqual([
+      { date: date(3), sources: { automation: 4 } },
+      { date: date(4), sources: { user: 2, "github-review": 3 } },
+      { date: date(5), sources: { user: 0.5 } },
+      { date: date(6), sources: { "github-mention": 1 } },
+      { date: date(10), sources: { user: 1 } },
+    ]);
+    expect(all.sources).toEqual([
+      {
+        source: "automation",
+        automationId: "daily",
+        automationName: "Daily",
+        runs: 1,
+        cost: 4,
+        previousCost: 0,
+      },
+      { source: "user", runs: 1, cost: 3.5, previousCost: 5 },
+      { source: "github-review", runs: 1, cost: 3, previousCost: 0 },
+      { source: "github-mention", runs: 1, cost: 1, previousCost: 0 },
+    ]);
+    expect(human.sources).toContainEqual({ source: "user", runs: 1, cost: 3, previousCost: 5 });
+    expect(human.sources.some((entry) => entry.source === "automation")).toBe(false);
+  });
+
+  it("reports turn failures by day, source and reason, and automation run outcomes", async () => {
+    const store = new SessionIndexStore(env.DB);
+    const day = 20_000;
+    const at = (offset: number, ms = 0) => (day + offset) * MS_PER_DAY + ms;
+    await env.DB.prepare(
+      `INSERT INTO automations
+      (id, name, instructions, trigger_type, schedule_tz, model, enabled, consecutive_failures, created_by, created_at, updated_at)
+      VALUES ('nightly', 'Nightly', 'Test', 'schedule', 'UTC', 'openai/gpt-5', 1, 0, 'test-user', 1, 1)`
+    ).run();
+    const failure = (messageId: string, failedAt: number, reason: string, costUsd: number) => ({
+      messageId,
+      failedAt,
+      reason,
+      costUsd,
+    });
+    const sessions: Array<{
+      id: string;
+      spawnSource: SpawnSource;
+      parentSessionId?: string;
+      githubReview?: boolean;
+      automationId?: string;
+      visibility?: "private";
+      dailyTurnOutcomes: SessionDailyTurnOutcome[];
+      failedTurns: SessionFailedTurn[];
+    }> = [
+      {
+        id: "web",
+        spawnSource: "user",
+        dailyTurnOutcomes: [
+          { dayIndex: day - 2, turns: 10, failedTurns: 5, failedCostUsd: 1 },
+          { dayIndex: day + 4, turns: 8, failedTurns: 1, failedCostUsd: 0.5 },
+        ],
+        failedTurns: [
+          failure("w-old", at(-2), "Sandbox stopped", 1),
+          failure("w-1", at(4, 100), "Rate limited (429)", 0.5),
+        ],
+      },
+      {
+        id: "web-child",
+        spawnSource: "agent",
+        parentSessionId: "web",
+        dailyTurnOutcomes: [{ dayIndex: day + 5, turns: 2, failedTurns: 1, failedCostUsd: 0.25 }],
+        failedTurns: [failure("c-1", at(5, 100), "Sandbox stopped", 0.25)],
+      },
+      {
+        id: "auto",
+        spawnSource: "automation",
+        automationId: "nightly",
+        dailyTurnOutcomes: [{ dayIndex: day + 4, turns: 4, failedTurns: 2, failedCostUsd: 3 }],
+        failedTurns: [
+          failure("a-1", at(4, 200), "Sandbox stopped", 1),
+          failure("a-2", at(4, 300), "Sandbox stopped", 2),
+        ],
+      },
+      {
+        id: "review",
+        spawnSource: "github-bot",
+        githubReview: true,
+        dailyTurnOutcomes: [{ dayIndex: day + 6, turns: 3, failedTurns: 0, failedCostUsd: 0 }],
+        failedTurns: [],
+      },
+      {
+        id: "hidden",
+        spawnSource: "user",
+        visibility: "private",
+        dailyTurnOutcomes: [{ dayIndex: day + 4, turns: 9, failedTurns: 9, failedCostUsd: 9 }],
+        failedTurns: [failure("h-1", at(4, 400), "Secret failure", 9)],
+      },
+    ];
+    for (const session of sessions) {
+      await seedSession(store, {
+        ...session,
+        repoOwner: null,
+        repoName: null,
+        scmLogin: null,
+        status: "completed",
+        createdAt: at(0),
+        updatedAt: at(0),
+        totalCost: 0,
+        activeDurationMs: 0,
+        messageCount: 0,
+        prCount: 0,
+      });
+    }
+    const runs: Array<[string, string | null, string, number | null]> = [
+      ["run-ok", "auto", "completed", at(4)],
+      ["run-failed", "auto", "failed", at(5)],
+      ["run-old", "auto", "failed", at(-3)],
+      ["run-running", "auto", "running", null],
+      ["run-denied", null, "unauthorized", at(5)],
+      ["run-hidden", "hidden", "failed", at(5)],
+    ];
+    for (const [id, sessionId, status, completedAt] of runs) {
+      await env.DB.prepare(
+        `INSERT INTO automation_runs
+         (id, automation_id, session_id, status, scheduled_at, created_at, completed_at, invocation_id)
+         VALUES (?, 'nightly', ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(id, sessionId, status, at(0), at(0), completedAt, id)
+        .run();
+    }
+    const dashboard = new AnalyticsDashboardStore(env.DB, { kind: "service", teamId: null }, "on");
+    const endAt = at(6, 3_600_000);
+    const window = { days: 7 as const, startAt: endAt - 7 * MS_PER_DAY, endAt };
+
+    const result = await dashboard.get({ ...window, scope: "all" });
+    const { reliability } = result;
+
+    const date = (offset: number) =>
+      new Date((day + offset) * MS_PER_DAY).toISOString().slice(0, 10);
+    expect(reliability.daily).toEqual([
+      {
+        date: date(4),
+        sources: { user: { turns: 8, failedTurns: 1 }, automation: { turns: 4, failedTurns: 2 } },
+      },
+      { date: date(5), sources: { user: { turns: 2, failedTurns: 1 } } },
+      { date: date(6), sources: { "github-review": { turns: 3, failedTurns: 0 } } },
+    ]);
+    expect(reliability.sources).toEqual([
+      {
+        source: "user",
+        turns: 10,
+        failedTurns: 2,
+        failedCost: 0.75,
+        previous: { turns: 10, failedTurns: 5 },
+      },
+      {
+        source: "automation",
+        automationId: "nightly",
+        automationName: "Nightly",
+        turns: 4,
+        failedTurns: 2,
+        failedCost: 3,
+        previous: { turns: 0, failedTurns: 0 },
+      },
+      {
+        source: "github-review",
+        turns: 3,
+        failedTurns: 0,
+        failedCost: 0,
+        previous: { turns: 0, failedTurns: 0 },
+      },
+    ]);
+    expect(reliability.reasons).toEqual([
+      {
+        reason: "Sandbox stopped",
+        failures: 3,
+        cost: 3.25,
+        topSource: "automation",
+        lastFailedAt: at(5, 100),
+      },
+      {
+        reason: "Rate limited (429)",
+        failures: 1,
+        cost: 0.5,
+        topSource: "user",
+        lastFailedAt: at(4, 100),
+      },
+    ]);
+    expect(reliability.recent.map((failure) => [failure.sessionId, failure.source])).toEqual([
+      ["web-child", "user"],
+      ["auto", "automation"],
+      ["auto", "automation"],
+      ["web", "user"],
+    ]);
+    expect(reliability.recent[3]).toMatchObject({ sessionTitle: "web", cost: 0.5 });
+    expect(reliability.automationRuns).toEqual({ runs: 2, failed: 1 });
+    // Days with turns but no cost add neither spend nor runs.
+    expect(result.spend).toEqual({ daily: [], sources: [] });
+
+    const human = (await dashboard.get({ ...window, scope: "human" })).reliability;
+    expect(human.sources.map((entry) => entry.source)).toEqual(["user", "github-review"]);
+    expect(human.automationRuns).toEqual({ runs: 0, failed: 0 });
   });
 });

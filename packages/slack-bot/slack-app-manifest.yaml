@@ -34,6 +34,7 @@ settings:
   event_subscriptions:
     request_url: SLACK_EVENTS_URL
     bot_events:
+      - agent_session_stopped
       - app_home_opened
       - app_mention
       - message.channels

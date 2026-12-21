@@ -3,13 +3,16 @@ import type { AgentResponse } from "@open-inspect/shared/types/artifacts";
 import { ProtectedReadError } from "@open-inspect/shared/completion/extractor";
 import type { Env } from "../types";
 import { createLogger } from "../logger";
-import { requirePublicationAccess } from "../sessions/control-plane-client";
+import { readSessionWork, requirePublicationAccess } from "../sessions/control-plane-client";
 import { isThreadSessionClosed } from "../sessions/thread-session-store";
 import { buildCompletionBlocks, truncateError } from "./blocks";
 import { isCompletionPosted, markCompletionPosted } from "./delivery-ledger";
 import { extractAgentResponse } from "./extractor";
 import type { SlackCompletionJob } from "./job";
 import { deliverMediaArtifacts } from "./media-upload";
+import { setAgentSessionStatusBestEffort } from "../activity-status";
+import { settleTurnProgress } from "../progress/progress-message";
+import type { TurnOutcome } from "../progress/plan";
 
 const log = createLogger("completion-delivery");
 
@@ -56,6 +59,46 @@ export type SlackCompletionDeliveryResult =
   | { kind: "ack" }
   /** Preparation failures before any publication attempt permit replay. */
   | { kind: "retry" };
+
+/** The control plane's error for a turn someone stopped (`ExecutionStopCoordinator`). */
+const STOPPED_ERROR_PATTERN = /execution was stopped/i;
+
+export function turnOutcome(
+  job: Pick<SlackCompletionJob, "success" | "error">
+): Exclude<TurnOutcome, "working"> {
+  if (job.success) return "done";
+  return STOPPED_ERROR_PATTERN.test(job.error ?? "") ? "stopped" : "failed";
+}
+
+/**
+ * End a finished turn in Slack: settle its progress message and set the
+ * session back to `active`, so Slack drops its working indicator and stop
+ * button, unless another turn is running or queued: this completion can be
+ * consumed after the next turn has started. When that can't be read the status
+ * still moves, since the control plane's activity refresh restores it within a
+ * minute for a turn that is running. Automation turns never set a status, and
+ * setting one would create a session in their thread, so they are left alone.
+ * Never throws.
+ */
+export async function endSlackTurn(job: SlackCompletionJob, env: Env): Promise<void> {
+  const turn = {
+    sessionId: job.sessionId,
+    messageId: job.messageId,
+    channel: job.channel,
+    threadTs: job.threadTs,
+    traceId: job.traceId,
+  };
+  const endStatus = async () => {
+    if (job.source !== "session") return;
+    if ((await readSessionWork(env, job.sessionId, job.channel, job.traceId)) === "busy") return;
+    await setAgentSessionStatusBestEffort(env, job.channel, job.threadTs, "active", {
+      event: "turn_end",
+      traceId: job.traceId,
+      sessionId: job.sessionId,
+    });
+  };
+  await Promise.all([settleTurnProgress(env, turn, turnOutcome(job)), endStatus()]);
+}
 
 export async function processSlackCompletion(
   job: SlackCompletionJob,

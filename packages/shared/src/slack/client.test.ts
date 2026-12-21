@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addReaction,
   completeExternalUpload,
+  deleteMessage,
   getExternalUploadUrl,
   getChannelInfo,
   getMessageDetails,
@@ -405,6 +406,19 @@ describe("updateMessage", () => {
     expect(body.ts).toBe("1700000000.000100");
     expect(body.text).toBe("edited");
     expect(Array.isArray(body.blocks)).toBe(true);
+  });
+
+  it("posts channel/ts to chat.delete", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+    const result = await deleteMessage("xoxb-token", "C123", "1700000000.000100");
+
+    expect(result.ok).toBe(true);
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe("https://slack.com/api/chat.delete");
+    expect(JSON.parse(String(init?.body))).toEqual({ channel: "C123", ts: "1700000000.000100" });
   });
 
   it("returns Slack's error envelope on edit failure", async () => {

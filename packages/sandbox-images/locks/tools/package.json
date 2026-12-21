@@ -3,14 +3,10 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "opencode-ai": "1.19.5",
-    "@opencode-ai/plugin": "1.19.5",
-    "zod": "4.6.6",
-    "pnpm": "10.34.5",
-    "bun": "1.4.5"
+    "@opencode/cli": "2.6.6",
+    "pnpm": "12.30.1",
+    "bun": "1.5.0",
+    "chrome-devtools-mcp": "1.17.0"
   },
-  "overrides": {
-    "toml": "5.0.1",
-    "zod": "4.6.6"
-  }
+  "overrides": {}
 }

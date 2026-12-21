@@ -78,10 +78,10 @@ outcomes require an explicit reload and draft review, not automatic retry. Disca
 unload warns about unsaved changes, but arbitrary in-app navigation is not blocked.
 
 The deployment must still have a compatible baseline for every enabled provider; managed rules do
-not satisfy Terraform's safety gates or rescue invalid runtime configuration. Keep an exact verified
-recovery administrator email in `allowed_emails` / `ALLOWED_EMAILS`, with unsafe mode disabled.
-Google requires email/domain rules; GitHub also supports username/organization rules. An empty
-deployment baseline managed entirely through the UI is not supported.
+not satisfy the deploy's safety checks or rescue invalid runtime configuration. Keep an exact
+verified recovery administrator email in `ALLOWED_EMAILS`, with unsafe mode disabled. Google
+requires email/domain rules; GitHub also supports username/organization rules. An empty deployment
+baseline managed entirely through the UI is not supported.
 
 `UNSAFE_ALLOW_ALL_USERS=true` only allows any otherwise valid identity when **all effective lists
 are empty**. Nonempty managed or deployment rules keep it dormant. Whenever the flag is true, the
@@ -362,10 +362,10 @@ private sessions.
 
 Operators set `TEAMS_ENFORCEMENT` to `off`, `shadow` (the default), or `on`. `off` keeps legacy read
 access to non-private sessions and legacy actions on non-private workspace-owned sessions; `shadow`
-does the same while auditing would-be denials; `on` enforces team visibility and action rules.
-Terraform exposes this as `teams_enforcement`, resolved in CI from the repository variable, then the
-same-named secret, then `shadow`. The AWS configuration sets `shadow` in its `config` map; change
-`TEAMS_ENFORCEMENT` there instead. Deploying Teams alone does not enable `on`.
+does the same while auditing would-be denials; `on` enforces team visibility and action rules. The
+Cloudflare deploy binds this from the `TEAMS_ENFORCEMENT` setting, resolved in CI from the variable,
+then the same-named secret, then `shadow`. The AWS configuration sets `shadow` in its `config` map;
+change `TEAMS_ENFORCEMENT` there instead. Deploying Teams alone does not enable `on`.
 
 No mode relaxes private-session access, current membership for team-owned actions, checks on
 visibility and collaborator changes, or environment, automation, repository-grant, and team-secret
@@ -525,24 +525,46 @@ workspace-owned; use a team-owned GitHub Event automation instead. See
 
 ## Personal Access Tokens
 
-A member can issue personal access tokens under **Settings > Access tokens** so a local tool, such
-as the [MCP server](../packages/mcp-server/README.md), can call the control plane as them. A token
-(`oi_pat_…`, sent as `Authorization: Bearer`) acts as its owner within the RBAC permissions granted
-when it was issued. On every request its permissions are the overlap of the owner's current
-permissions, the token's grant, and the workspace policy, so a token loses a permission as soon as
-its owner does, and a suspended owner's tokens are refused.
+A member can issue personal access tokens under **Settings > Access tokens**, or have an MCP client
+sign in with [OAuth](#oauth-sign-in-for-mcp-clients), so a tool, such as an MCP client connected to
+the web app's `/mcp` (see the
+[control plane README](../packages/control-plane/README.md#hosted-mcp-server)), can call the control
+plane as them. A token (`oi_pat_…`, sent as `Authorization: Bearer`) acts as its owner within the
+RBAC permissions granted when it was issued. On every request its permissions are the overlap of the
+owner's current permissions, the token's grant, and the workspace policy, so a token loses a
+permission as soon as its owner does, and a suspended owner's tokens are refused.
 
 - Only routes that explicitly accept tokens admit one; other user routes answer
   `403 personal_access_token_not_accepted`. Today they cover what the MCP server's tools need:
-  listing sessions and reading their events, messages, and diffs; reading automations and skills;
-  creating and triggering automations; and importing skills.
+  listing sessions and reading their state, events, messages, diffs, and child sessions; creating a
+  session and prompting one; stopping, archiving, unarchiving, and renaming one; listing the teams,
+  models, repositories, and environments a new session is started from; reading automations, skills,
+  and the analytics dashboard; creating and triggering automations; and importing skills. A session
+  snapshot read with a token never includes sandbox editor, terminal, or tunnel URLs, and sandbox
+  access, deletion, bulk archiving, child session writes, and pull request creation still refuse
+  tokens. A prompt still has the agent act in the sandbox as the session allows.
+- `GET /me/teams` and `GET /model-preferences` require no permission of a browser user, since every
+  active user needs them. A token reaches them only with `sessions.create`: the route's token opt-in
+  carries that requirement (`personalAccessTokens: { accept: true, requires: [...] }`), which
+  applies to tokens alone, so a browser user whose role lacks `sessions.create` keeps them.
+  `GET /repos` and `GET /environments` need `repositories.read` and `environments.read`, as they do
+  for a browser user.
+- A token's `sessions.collaborate` and `sessions.lifecycle` need `sessions.read`, as `skills.manage`
+  needs `skills.read`. A `sessions.lifecycle` token is not limited to sessions its owner created: it
+  can stop, archive, unarchive, or rename any session its owner can manage, including a teammate's
+  workspace-visible session. A workspace owner's token can also manage another user's private
+  session through the owner's break-glass visibility, recorded as `session.private_break_glass`; an
+  administrator's token cannot reach private sessions. A session a token creates includes the
+  owner's personal memory only when the token holds `memories.manage_own`, and it follows the
+  workspace's provider setting for automated use.
 - Workspace management permissions (members, roles, secrets, integrations, and settings) are
   withheld from tokens, and the token routes accept only a browser session, so a token can never
   issue or revoke tokens. A token's `skills.manage` also needs `skills.read`.
 - Holders of `workspace.personal_access_tokens.manage` (Owners and Administrators by default; it can
-  be added to a custom role) set the workspace token policy under **Settings > Access token
-  policy**: turn tokens off, cap their lifetime, or limit the permissions they may hold. The policy
-  applies to existing tokens at once. They can also list and revoke any member's tokens.
+  be added to a custom role) set the workspace token policy under **Settings > API policy**: turn
+  tokens off, turn MCP clients or OAuth sign-in off, choose which apps can sign in with OAuth, cap
+  token lifetime, or limit the permissions tokens may hold. The policy applies to existing tokens at
+  once. They can also list and revoke any member's tokens.
 - Issuing and revoking write `personal_access_token.created` and `personal_access_token.revoked`
   audit events, and a policy change writes `workspace.personal_access_token_policy_updated`. Audited
   requests made with a token are recorded with principal kind `personal-access-token` and the owner
@@ -550,6 +572,83 @@ its owner does, and a suspended owner's tokens are refused.
 
 See [Personal Access Tokens](../packages/control-plane/README.md#personal-access-tokens) for the
 API.
+
+### OAuth sign-in for MCP clients
+
+An MCP client can also obtain a token by signing the member in with OAuth, as the MCP authorization
+specification describes. The token it receives is an ordinary personal access token, recorded as
+issued to that client, so every rule above applies to it and it works on every route that accepts
+tokens, not only `/mcp`.
+
+- **Roles.** The web app's origin is both the authorization server (the issuer) and the protected
+  resource. It serves the RFC 8414 metadata, the RFC 9728 protected resource metadata at
+  `/.well-known/oauth-protected-resource/mcp`, the consent page at `/oauth/authorize`, the token
+  endpoint at `/oauth/token`, and the hosted MCP server at `/mcp`, forwarding to the control plane
+  over the `web` service signature. `resource` is built from `WEB_APP_URL`, and `/mcp`'s `401`
+  carries `WWW-Authenticate: Bearer resource_metadata=…, scope=…` naming the reads the MCP tools
+  use, within the policy. Sign-in is unavailable without `WEB_APP_URL`, or while the policy has
+  tokens turned off, or OAuth sign-in and MCP clients both off. It does not need MCP: an app may
+  sign in to use the API directly, and the protected resource metadata is served only while MCP
+  clients are on.
+- **Clients.** Clients identify themselves only by client ID metadata documents; there is no dynamic
+  registration. The policy lists the client IDs (document URLs) that may sign in, defaulting to
+  Claude's hosted apps and Claude Code. Only listed documents are ever fetched, and only after the
+  user has signed in, without following redirects, with a size cap and timeout. A document must name
+  itself as the client, be a public client, and list the redirect URI exactly; a loopback redirect
+  matches whatever its port, and any other must be on the client's own origin. A listed URL must be
+  on a public hostname (no IP address, `localhost`, or private-network name). Consent names the
+  client by the host serving its document, with the document's own name beside it. Taking a client
+  off the list stops the tokens it was issued.
+- **Flow.** Authorization code with PKCE (S256 only), public clients only, RFC 8707 resource
+  indicators (`resource` must be the MCP server's URL), and the RFC 9207 `iss` response parameter.
+  Scopes are grantable permission ids. Consent defaults to what the client asked for, which is the
+  reads the MCP tools use unless it is stepping up, and the member chooses the token's lifetime,
+  capped by the policy. There are no refresh tokens, and no revocation endpoint (RFC 7009):
+  disconnecting in the client does not revoke the token; the member revokes it under Access tokens.
+  `resource` is checked at authorization and exchange but not bound to the token, so the token works
+  on every route that accepts tokens, not only `/mcp`. That departs from the MCP specification's
+  audience check, deliberately: the token is the member's personal access token. Every issuance rule
+  (tokens enabled, lifetime, grantable, allowed, held now, prerequisites, the per-user cap) is
+  checked when the member approves, so a refusal shows on the consent page.
+- **Codes.** An approval is stored as an authorization code (only its SHA-256 hash), bound to the
+  member, client, redirect URI, PKCE challenge, resource, grant, lifetime, and policy revision, and
+  valid for five minutes. The first presentation claims it atomically; a second marks it replayed,
+  which revokes the token the first issued or stops one being issued. The exchange re-checks the
+  policy revision and that the member is not suspended.
+- **Step-up.** When a token issued to a client lacks a permission a tool call needs, `/mcp` answers
+  `403` with `WWW-Authenticate: Bearer error="insufficient_scope"` and the full scope set the token
+  should hold, but only if the member holds the missing permissions now and the policy allows them;
+  otherwise the tool runs and reports what is missing. A token the member pasted into a client is
+  never challenged. The challenge marks the challenged token; a sign-in from the same client within
+  15 minutes whose approved grant includes a write replaces that token, as the consent page shows,
+  and approval is refused if the token shown is no longer the one to replace. A grant of reads
+  alone, or a sign-in without a recent challenge, replaces nothing, since one client ID is shared by
+  every device. OAuth carries nothing from a challenge to the sign-in it starts, so when more than
+  one of the member's tokens from the client was challenged in the window, which device is signing
+  in is unknown and none is replaced. For `trigger_automation` the challenge also covers the
+  automation's target use permission, looked up with the caller's token; a token that cannot read
+  the automation is asked for `automations.read` (when the member can grant it), so the next call
+  can look and ask for the use permission. Arguments the tool would refuse are never challenged, and
+  only a JSON-RPC 2.0 `tools/call` request with a string or integer id is examined. The client's
+  expired tokens are deleted when it is issued a new one, so they never fill the per-user cap; that
+  pruning happens only if the new token is issued.
+- **Listing.** Access tokens and the administrators' list of members' tokens mark a token issued
+  through sign-in with the host serving its client's document, as consent names the client, and the
+  token is revoked from either list like any other. Its creation and revocation audit events record
+  the client ID.
+- **Off switches.** OAuth sign-in has its own switch, on by default, independent of MCP clients.
+  Turning it off refuses sign-in and every token issued through sign-in, on every route. MCP clients
+  sign in with OAuth, so sign-in stays on while MCP clients are on. Turning MCP clients off refuses
+  `/mcp` and its metadata only; sign-in and its tokens keep working with the API. Tokens members
+  made in Settings are affected by neither.
+- **Abuse limits.** The consent page cannot be framed (`frame-ancestors 'none'`), approving requires
+  same-origin Fetch Metadata, sign-in returns only to same-origin paths (checked after the path is
+  normalised), and the token endpoint is rate-limited per client address as the hosting platform
+  reports it (Vercel's or Cloudflare's own header, or `X-Forwarded-For` where the deployment sets
+  `TRUST_X_FORWARDED_FOR=true` because its own proxy overwrites it, as the AWS container's does),
+  per web instance; a self-hosted web app without that setting vouches for no address and is not
+  limited. A replayed code is logged (`oauth.code_replayed`) and its token's revocation audited with
+  reason `oauth_code_replayed`.
 
 ## Suspension
 

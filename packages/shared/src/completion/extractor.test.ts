@@ -5,6 +5,7 @@ import { getResponseFileArtifacts } from "../types/artifacts";
 import {
   buildAgentResponseFromEvents,
   extractAgentResponse,
+  fetchToolCallSummaries,
   ProtectedReadError,
   summarizeToolCall,
   toArtifactType,
@@ -36,6 +37,16 @@ describe("completion artifact type narrowing", () => {
       });
     }
   );
+
+  it.each([
+    [{ tool: "read", args: { filePath: "src/auth.ts" } }, "Read src/auth.ts"],
+    [{ tool: "edit", args: { filePath: "src/auth.ts" } }, "Edited src/auth.ts"],
+    [{ tool: "write", args: { path: "notes.md" } }, "Created notes.md"],
+    [{ tool: "bash", args: { command: "npm test" } }, "Ran: npm test"],
+    [{ tool: "grep", args: { pattern: "TODO" } }, 'Searched for "TODO"'],
+  ])("summarizes OpenCode's lowercase tool names: %j", (data, summary) => {
+    expect(summarizeToolCall(data)).toEqual({ tool: data.tool, summary });
+  });
 
   it.each([null, undefined, ["README.md"], "README.md", 42])(
     "falls back to display defaults for malformed tool arguments: %s",
@@ -788,5 +799,86 @@ describe("generated file completion extraction", () => {
         metadata: { number: 1 },
       },
     ]);
+  });
+});
+
+describe("fetchToolCallSummaries", () => {
+  const deps = (fetcher: ControlPlaneFetcher) => ({
+    fetcher,
+    auth: { service: "slack-bot", secret: "test-secret" },
+    readPurpose: "slack-post" as const,
+  });
+
+  it("reads only tool-call events, across pages, in order", async () => {
+    const urls: URL[] = [];
+    const fetcher: ControlPlaneFetcher = {
+      async fetch(input) {
+        const url = new URL(String(input));
+        urls.push(url);
+        return url.searchParams.has("cursor")
+          ? Response.json({
+              events: [
+                {
+                  id: "tool:1",
+                  type: "tool_call",
+                  data: { tool: "bash", args: { command: "npm test" } },
+                  messageId: "m1",
+                  createdAt: 10,
+                },
+              ],
+              hasMore: false,
+            })
+          : Response.json({
+              events: [
+                {
+                  id: "tool:2",
+                  type: "tool_call",
+                  data: { tool: "read", args: { filePath: "README.md" } },
+                  messageId: "m1",
+                  createdAt: 20,
+                },
+              ],
+              hasMore: true,
+              cursor: "next",
+            });
+      },
+    };
+
+    const calls = await fetchToolCallSummaries(deps(fetcher), "s1", "m1", "trace", "slack:C123");
+
+    expect(calls.map((call) => call.tool)).toEqual(["bash", "read"]);
+    expect(urls.map((url) => url.pathname)).toEqual(["/sessions/s1/events", "/sessions/s1/events"]);
+    for (const url of urls) {
+      expect(url.searchParams.get("type")).toBe("tool_call");
+      expect(url.searchParams.get("message_id")).toBe("m1");
+      expect(url.searchParams.get("channel")).toBe("slack:C123");
+      expect(url.searchParams.get("purpose")).toBe("slack-post");
+    }
+  });
+
+  it("keeps the endpoint's order for calls in the same millisecond", async () => {
+    // Newest first, as the endpoint orders by timeline sequence: `read` ran
+    // before `bash` though its id sorts after.
+    const fetcher: ControlPlaneFetcher = {
+      fetch: async () =>
+        Response.json({
+          events: [
+            { id: "a", type: "tool_call", data: { tool: "bash" }, messageId: "m1", createdAt: 10 },
+            { id: "z", type: "tool_call", data: { tool: "read" }, messageId: "m1", createdAt: 10 },
+          ],
+          hasMore: false,
+        }),
+    };
+    const calls = await fetchToolCallSummaries(deps(fetcher), "s1", "m1");
+    expect(calls.map((call) => call.tool)).toEqual(["read", "bash"]);
+  });
+
+  it("throws when a read fails", async () => {
+    const fetcher: ControlPlaneFetcher = {
+      fetch: async () => new Response("nope", { status: 503 }),
+    };
+    await expect(fetchToolCallSummaries(deps(fetcher), "s1", "m1")).rejects.toBeInstanceOf(
+      ProtectedReadError
+    );
   });
 });

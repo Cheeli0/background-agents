@@ -10,6 +10,7 @@ import { MessageService } from "./message.service";
 function createService() {
   const repository = {
     listMessages: vi.fn(),
+    getBatchMembers: vi.fn(() => []),
   } as unknown as MessageRepository;
   const eventRepository = {
     listEventPage: vi.fn(),

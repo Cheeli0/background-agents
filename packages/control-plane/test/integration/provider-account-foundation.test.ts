@@ -188,7 +188,7 @@ describe("provider account migration and stores", () => {
     expect(second.id).toBe("second-account");
     await expect(new ProviderDefaultStore(env.DB).get("xai")).resolves.toMatchObject({
       providerAccountId: "first-account",
-      unattendedMode: "provider_account",
+      defaultApiKeyAccountId: null,
     });
   });
 
@@ -378,10 +378,10 @@ describe("provider account migration and stores", () => {
     ).rejects.toThrow();
 
     const defaults = new ProviderDefaultStore(env.DB);
-    await expect(defaults.set("xai", "openai-1", "provider_account", null, now)).rejects.toThrow(
-      /active xai account/i
+    await expect(defaults.set("xai", "openai-1", null, now)).rejects.toThrow(
+      /active xai connection/i
     );
-    await defaults.set("openai", "openai-1", "provider_account", null, now);
+    await defaults.set("openai", "openai-1", null, now);
     await expect(accounts.setStatus("openai-1", "disabled", null, now)).rejects.toThrow(
       /default account must remain active/i
     );
@@ -404,6 +404,13 @@ describe("provider account migration and stores", () => {
     await expect(accounts.setStatus("openai-1", "disabled", null, now)).resolves.toBe(true);
 
     await seedSession("session-1");
+    await env.DB.prepare(
+      `INSERT INTO session_model_provider_auth
+         (session_id, provider, auth_mode, selection_source, created_at)
+       VALUES ('session-1', 'openai', 'api_key', 'explicit', ?)`
+    )
+      .bind(now)
+      .run();
     await expect(
       env.DB.prepare(
         `UPDATE session_model_provider_auth
@@ -416,11 +423,7 @@ describe("provider account migration and stores", () => {
         "SELECT auth_mode FROM session_model_provider_auth WHERE session_id = 'session-1' ORDER BY provider"
       ).all()
     ).resolves.toMatchObject({
-      results: [
-        { auth_mode: "api_key" },
-        { auth_mode: "legacy_scoped_oauth" },
-        { auth_mode: "legacy_scoped_oauth" },
-      ],
+      results: [{ auth_mode: "api_key" }],
     });
   });
 
@@ -503,12 +506,12 @@ describe("provider account migration and stores", () => {
     });
 
     const defaults = new ProviderDefaultStore(env.DB);
-    await defaults.set("openai", "account-auth", "api_key", null, now);
+    await defaults.set("openai", "account-auth", null, now);
     expect(await defaults.get("openai")).toEqual(
       expect.objectContaining({
         provider: "openai",
         providerAccountId: "account-auth",
-        unattendedMode: "api_key",
+        defaultApiKeyAccountId: null,
       })
     );
 

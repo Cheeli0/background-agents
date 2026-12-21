@@ -37,6 +37,7 @@ async function attemptMarkMessageRead(
  * much of a working session.
  */
 export function useMarkSessionRead(sessionId: string, messageId: string | null): void {
+  // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the teardown clears retryTimer, and attempt() returns once cancelled before arming it.
   useEffect(() => {
     if (!messageId) return;
     let cancelled = false;

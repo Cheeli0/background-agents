@@ -1,9 +1,15 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cleanD1Tables } from "./cleanup";
+import { connectProviderApiKey } from "./connected-providers";
 import { serviceFetch } from "./helpers";
 
 describe("GitHub integration settings harness", () => {
-  beforeEach(cleanD1Tables);
+  // These cases exercise real Codex catalog entries, so OpenAI connects.
+  beforeEach(async () => {
+    await cleanD1Tables();
+    await connectProviderApiKey("openai", { OPENAI_API_KEY: "sk-integration-openai" });
+  });
 
   const globalEndpoint = "https://test.local/integration-settings/github";
   const repoEndpoint = `${globalEndpoint}/repos/acme/widgets`;
@@ -27,7 +33,7 @@ describe("GitHub integration settings harness", () => {
     expect(
       (
         await put(globalEndpoint, {
-          defaults: { harness: "claude", model: "anthropic/claude-sonnet-5-5" },
+          defaults: { harness: "claude", model: TEST_MODELS.default },
         })
       ).status
     ).toBe(200);
@@ -57,10 +63,7 @@ describe("GitHub integration settings harness", () => {
     expect(rejected.status).toBe(400);
     expect(await rejected.text()).toContain("cannot run on the Claude Agent harness");
 
-    const accepted = await put(
-      url,
-      wrap({ harness: "claude", model: "anthropic/claude-sonnet-5-5" })
-    );
+    const accepted = await put(url, wrap({ harness: "claude", model: TEST_MODELS.default }));
     expect(accepted.status).toBe(200);
     expect((await put(url, wrap({ harness: "codex" }))).status).toBe(400);
   });
@@ -113,7 +116,7 @@ describe("GitHub integration settings harness", () => {
     expect(
       (
         await put(globalEndpoint, {
-          defaults: { harness: "claude", model: "anthropic/claude-sonnet-5-5" },
+          defaults: { harness: "claude", model: TEST_MODELS.default },
         })
       ).status
     ).toBe(200);

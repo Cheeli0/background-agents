@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EventResponse } from "@open-inspect/shared/types/sandbox-events";
 import type { Env } from "../types";
@@ -14,7 +15,7 @@ const job: SlackCompletionJob = {
   channel: "C123",
   threadTs: "111.222",
   reactionMessageTs: "111.222",
-  context: { repoFullName: "acme/app", model: "anthropic/claude-haiku-4-5" },
+  context: { repoFullName: "acme/app", model: TEST_MODELS.default },
 };
 
 // Scheduler prompts omit mcpEligible. A launched personal connector is reported
@@ -95,7 +96,6 @@ function setup(
     CONTROL_PLANE_URL: "https://control-plane.test",
     WEB_APP_URL: "https://app.test",
     DEFAULT_MODEL: job.context.model,
-    CLASSIFICATION_MODEL: job.context.model,
     SLACK_BOT_TOKEN: "xoxb-test",
     SLACK_SIGNING_SECRET: "signing-secret",
     SERVICE_AUTH_SECRET: "internal-secret",

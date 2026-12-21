@@ -189,7 +189,7 @@ export const STORAGE_CONTRACTS: Record<
             repoName: "app",
             repoId: 42,
             baseBranch: "main",
-            model: "anthropic/claude-haiku-4-5",
+            model: "anthropic/claude-haiku-5-5",
             status: "created",
             createdAt: 100,
             updatedAt: 100,
@@ -290,13 +290,18 @@ export const STORAGE_CONTRACTS: Record<
             });
           }
 
-          const userEvent = (messageId: string) => ({
-            type: "user_message" as const,
-            content: messageId,
-            messageId,
-            timestamp: 1,
-            author: { participantId: authorId, userId: "message-user", name: "User" },
-          });
+          const userEvent = (messageId: string) => [
+            {
+              memberId: messageId,
+              event: {
+                type: "user_message" as const,
+                content: messageId,
+                messageId,
+                timestamp: 1,
+                author: { participantId: authorId, userId: "message-user", name: "User" },
+              },
+            },
+          ];
           expect(repository.startMessageProcessing("message-a", 200, userEvent("message-a"))).toBe(
             true
           );

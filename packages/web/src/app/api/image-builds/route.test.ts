@@ -46,6 +46,7 @@ const routes = [
     call: () =>
       toggleBuild(
         {
+          headers: new Headers({ "Content-Type": "application/json" }),
           cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
           json: async () => ({ enabled: true }),
         } as NextRequest,
@@ -326,6 +327,7 @@ describe("proxied control-plane paths", () => {
   it("toggle puts to the unified repo toggle route", async () => {
     await toggleBuild(
       {
+        headers: new Headers({ "Content-Type": "application/json" }),
         cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
         json: async () => ({ enabled: true }),
       } as NextRequest,
@@ -341,6 +343,7 @@ describe("proxied control-plane paths", () => {
   it("toggle preserves nested namespace owners as one encoded route segment", async () => {
     await toggleBuild(
       {
+        headers: new Headers({ "Content-Type": "application/json" }),
         cookies: { getAll: () => [{ name: "openinspect.session_token", value: "test-session" }] },
         json: async () => ({ enabled: false }),
       } as NextRequest,

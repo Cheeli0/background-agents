@@ -1,9 +1,10 @@
 """Serialize recorded SDK arguments using the installed Modal protobuf contracts.
 
 These cover argument serialization, not RPCs, object hydration, or runtime behavior.
-The mappings follow Modal 1.4.3's sandbox.py; resource conversion stays in the SDK.
+The mappings follow the pinned Modal release's sandbox.py; resource conversion stays in the SDK.
 """
 
+import sys
 from inspect import signature
 from typing import Any
 
@@ -12,8 +13,17 @@ from modal._resources import convert_fn_config_to_resources_config
 from modal_proto import api_pb2, task_command_router_pb2
 
 # Capture the installed signatures before tests replace SDK methods with fakes.
-_EXEC_SIGNATURE = signature(modal.Sandbox.exec)
-_CREATE_SIGNATURE = signature(modal.Sandbox.create)
+# On Python 3.14+ (PEP 649), evaluating modal.Sandbox.create's deferred annotations
+# inside the class scope resolves `list[str]` against `Sandbox.list` (a staticmethod).
+# Requesting STRING format preserves parameter names/defaults without evaluating annotations.
+_SIGNATURE_KWARGS: dict[str, Any] = {}
+if sys.version_info >= (3, 14):
+    import annotationlib
+
+    _SIGNATURE_KWARGS["annotation_format"] = annotationlib.Format.STRING
+
+_EXEC_SIGNATURE = signature(modal.Sandbox.exec, **_SIGNATURE_KWARGS)
+_CREATE_SIGNATURE = signature(modal.Sandbox.create, **_SIGNATURE_KWARGS)
 
 
 def sandbox_exec_request(*args: str, **kwargs: Any) -> task_command_router_pb2.TaskExecStartRequest:

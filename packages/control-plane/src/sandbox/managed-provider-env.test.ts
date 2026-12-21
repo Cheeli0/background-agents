@@ -1,138 +1,21 @@
 import { describe, expect, it } from "vitest";
-import {
-  getProviderAuthenticationError,
-  prepareLegacyManagedProviderEnv,
-  prepareManagedProviderEnv,
-} from "./managed-provider-env";
+import { getProviderAuthenticationError, prepareManagedProviderEnv } from "./managed-provider-env";
 
-describe("prepareLegacyManagedProviderEnv", () => {
-  it("replaces durable OAuth credentials with provider markers", () => {
-    expect(
-      prepareLegacyManagedProviderEnv({
-        exposedSecrets: {
-          USER_VALUE: "visible",
-          OPENAI_OAUTH_REFRESH_TOKEN: "openai-refresh",
-          OPENAI_OAUTH_ACCESS_TOKEN: "openai-access",
-          OPENAI_OAUTH_ACCESS_TOKEN_EXPIRES_AT: "123",
-          OPENAI_OAUTH_ACCOUNT_ID: "account",
-          XAI_OAUTH_REFRESH_TOKEN: "xai-refresh",
-          XAI_OAUTH_ACCESS_TOKEN: "xai-access",
-          XAI_OAUTH_ACCESS_TOKEN_EXPIRES_AT: "456",
-        },
-        brokerSecrets: {
-          OPENAI_OAUTH_REFRESH_TOKEN: "openai-refresh",
-          XAI_OAUTH_REFRESH_TOKEN: "xai-refresh",
-        },
-      })
-    ).toEqual({
-      USER_VALUE: "visible",
-      OPENAI_OAUTH_MANAGED: "1",
-      XAI_OAUTH_MANAGED: "1",
-    });
-  });
-
-  it("does not advertise a provider without a refresh token", () => {
-    expect(
-      prepareLegacyManagedProviderEnv({
-        exposedSecrets: {
-          XAI_OAUTH_ACCESS_TOKEN: "orphaned",
-          XAI_OAUTH_MANAGED: "user-controlled",
-        },
-        brokerSecrets: {},
-      })
-    ).toEqual({});
-  });
-
-  it("uses broker-compatible scopes to choose managed markers", () => {
-    expect(
-      prepareLegacyManagedProviderEnv({
-        exposedSecrets: { XAI_OAUTH_REFRESH_TOKEN: "secondary", USER_VALUE: "visible" },
-        brokerSecrets: { OPENAI_OAUTH_REFRESH_TOKEN: "primary" },
-      })
-    ).toEqual({ USER_VALUE: "visible", OPENAI_OAUTH_MANAGED: "1" });
-  });
-});
+const API_KEY_MODES = {
+  openai: "api_key",
+  xai: "api_key",
+  anthropic: "api_key",
+  "google-vertex": "api_key",
+  "amazon-bedrock": "api_key",
+} as const;
 
 describe("prepareManagedProviderEnv", () => {
-  it("makes provider-account mode override legacy OAuth and canonical API keys", () => {
-    expect(
-      prepareManagedProviderEnv({
-        exposedSecrets: {
-          OPENAI_API_KEY: "sk-openai",
-          OPENAI_OAUTH_REFRESH_TOKEN: "legacy-openai",
-          OPENAI_OAUTH_MANAGED: "user-controlled",
-          XAI_API_KEY: "xai-key",
-          XAI_OAUTH_REFRESH_TOKEN: "legacy-xai",
-          USER_VALUE: "visible",
-        },
-        brokerSecrets: {
-          OPENAI_OAUTH_REFRESH_TOKEN: "legacy-openai",
-          XAI_OAUTH_REFRESH_TOKEN: "legacy-xai",
-        },
-        providerAuthModes: {
-          openai: "provider_account",
-          xai: "api_key",
-          anthropic: "api_key",
-        },
-      })
-    ).toEqual({
-      OPENAI_OAUTH_MANAGED: "1",
-      OPENINSPECT_USER_OPENAI_API_KEY: "sk-openai",
-      XAI_API_KEY: "xai-key",
-      USER_VALUE: "visible",
-    });
-  });
-
-  it("retains canonical API keys and removes managed state in explicit API-key mode", () => {
-    expect(
-      prepareManagedProviderEnv({
-        exposedSecrets: {
-          OPENAI_API_KEY: "sk-openai",
-          OPENAI_OAUTH_ACCESS_TOKEN: "legacy-access",
-          OPENAI_OAUTH_MANAGED: "1",
-          XAI_API_KEY: "xai-key",
-          XAI_OAUTH_ACCESS_TOKEN: "legacy-access",
-          XAI_OAUTH_MANAGED: "1",
-        },
-        brokerSecrets: {
-          OPENAI_OAUTH_REFRESH_TOKEN: "legacy-openai",
-          XAI_OAUTH_REFRESH_TOKEN: "legacy-xai",
-        },
-        providerAuthModes: {
-          openai: "api_key",
-          xai: "api_key",
-          anthropic: "api_key",
-        },
-      })
-    ).toEqual({ OPENAI_API_KEY: "sk-openai", XAI_API_KEY: "xai-key" });
-  });
-
-  it("uses scoped OAuth only when a legacy-bound provider has a compatible refresh token", () => {
-    expect(
-      prepareManagedProviderEnv({
-        exposedSecrets: { OPENAI_API_KEY: "sk-openai", XAI_API_KEY: "xai-key" },
-        brokerSecrets: { OPENAI_OAUTH_REFRESH_TOKEN: "legacy-openai" },
-        providerAuthModes: {
-          openai: "legacy_scoped_oauth",
-          xai: "legacy_scoped_oauth",
-          anthropic: "api_key",
-        },
-      })
-    ).toEqual({
-      OPENAI_OAUTH_MANAGED: "1",
-      OPENINSPECT_USER_OPENAI_API_KEY: "sk-openai",
-      XAI_API_KEY: "xai-key",
-    });
-  });
-
   it.each(["api_key", "provider_account"] as const)(
     "removes competing native Codex authority in %s mode",
     (mode) => {
       const result = prepareManagedProviderEnv({
         harness: "codex",
-        brokerSecrets: {},
         exposedSecrets: {
-          OPENAI_API_KEY: "selected",
           OPENAI_BASE_URL: "https://other",
           OPENAI_ORG_ID: "other-org",
           CODEX_API_KEY: "unselected",
@@ -142,19 +25,58 @@ describe("prepareManagedProviderEnv", () => {
           OTEL_EXPORTER_OTLP_ENDPOINT: "https://other",
           USER_BUILD_VAR: "keep",
         },
-        providerAuthModes: { openai: mode, xai: "api_key", anthropic: "api_key" },
+        providerApiKeyEnv: { openai: { OPENAI_API_KEY: "selected" } },
+        providerAuthModes: {
+          openai: mode,
+          xai: "api_key",
+          anthropic: "api_key",
+          "google-vertex": "api_key",
+          "amazon-bedrock": "api_key",
+        },
       });
       expect(result).toEqual(
         mode === "api_key"
           ? { OPENAI_API_KEY: "selected", USER_BUILD_VAR: "keep" }
-          : {
-              OPENAI_OAUTH_MANAGED: "1",
-              OPENINSPECT_USER_OPENAI_API_KEY: "selected",
-              USER_BUILD_VAR: "keep",
-            }
+          : { OPENAI_OAUTH_MANAGED: "1", USER_BUILD_VAR: "keep" }
       );
     }
   );
+
+  it("injects stored API keys for api_key subscription providers and non-subscription providers", () => {
+    expect(
+      prepareManagedProviderEnv({
+        harness: "opencode",
+        exposedSecrets: { USER_BUILD_VAR: "keep" },
+        providerAuthModes: {
+          openai: "api_key",
+          xai: "provider_account",
+          anthropic: "api_key",
+          "google-vertex": "api_key",
+          "amazon-bedrock": "api_key",
+        },
+        providerApiKeyEnv: {
+          anthropic: { ANTHROPIC_API_KEY: "anthropic-key" },
+          xai: { XAI_API_KEY: "stale" },
+          deepseek: { DEEPSEEK_API_KEY: "ds-key" },
+        },
+      })
+    ).toEqual({
+      USER_BUILD_VAR: "keep",
+      ANTHROPIC_API_KEY: "anthropic-key",
+      DEEPSEEK_API_KEY: "ds-key",
+      XAI_OAUTH_MANAGED: "1",
+    });
+  });
+
+  it("does not take provider keys from the exposed secrets path into account for validation", () => {
+    expect(getProviderAuthenticationError("anthropic/claude", {}, API_KEY_MODES)).not.toBeNull();
+    expect(
+      getProviderAuthenticationError("anthropic/claude", { ANTHROPIC_API_KEY: "k" }, API_KEY_MODES)
+    ).toBeNull();
+    expect(
+      getProviderAuthenticationError("anthropic/claude", {}, API_KEY_MODES)?.message
+    ).toContain("Settings > Model Providers");
+  });
 
   it("does not change OpenCode native environment compatibility", () => {
     expect(
@@ -162,11 +84,10 @@ describe("prepareManagedProviderEnv", () => {
         harness: "opencode",
         exposedSecrets: {
           CODEX_HOME: "/custom",
-          OPENAI_API_KEY: "selected",
           OPENAI_BASE_URL: "https://custom",
         },
-        brokerSecrets: {},
-        providerAuthModes: { openai: "api_key", xai: "api_key", anthropic: "api_key" },
+        providerAuthModes: API_KEY_MODES,
+        providerApiKeyEnv: { openai: { OPENAI_API_KEY: "selected" } },
       })
     ).toEqual({
       CODEX_HOME: "/custom",
@@ -175,148 +96,174 @@ describe("prepareManagedProviderEnv", () => {
     });
   });
 
-  it("keeps a withheld user API key under the prefixed name for each managed provider", () => {
-    expect(
-      prepareManagedProviderEnv({
-        harness: "opencode",
-        exposedSecrets: {
-          OPENAI_API_KEY: "openai-key",
-          XAI_API_KEY: "xai-key",
-          ANTHROPIC_API_KEY: "anthropic-key",
-        },
-        brokerSecrets: {},
-        providerAuthModes: {
-          openai: "provider_account",
-          xai: "provider_account",
-          anthropic: "provider_account",
-        },
-      })
-    ).toEqual({
-      OPENAI_OAUTH_MANAGED: "1",
-      OPENINSPECT_USER_OPENAI_API_KEY: "openai-key",
-      XAI_OAUTH_MANAGED: "1",
-      OPENINSPECT_USER_XAI_API_KEY: "xai-key",
-      ANTHROPIC_OAUTH_MANAGED: "1",
-      OPENINSPECT_USER_ANTHROPIC_API_KEY: "anthropic-key",
-    });
-  });
-
-  it("keeps a secret the user stored under the prefixed name", () => {
-    expect(
-      prepareManagedProviderEnv({
-        harness: "opencode",
-        exposedSecrets: {
-          OPENAI_API_KEY: "openai-key",
-          OPENINSPECT_USER_OPENAI_API_KEY: "explicit",
-        },
-        brokerSecrets: {},
-        providerAuthModes: { openai: "provider_account", xai: "api_key", anthropic: "api_key" },
-      })
-    ).toEqual({ OPENAI_OAUTH_MANAGED: "1", OPENINSPECT_USER_OPENAI_API_KEY: "explicit" });
-  });
-
-  it("adds no prefixed name when the user supplied no API key", () => {
+  it("marks each managed provider without any API key", () => {
     expect(
       prepareManagedProviderEnv({
         harness: "opencode",
         exposedSecrets: { USER_BUILD_VAR: "keep" },
-        brokerSecrets: {},
-        providerAuthModes: { openai: "provider_account", xai: "api_key", anthropic: "api_key" },
+        providerAuthModes: {
+          openai: "provider_account",
+          xai: "provider_account",
+          anthropic: "provider_account",
+          "google-vertex": "api_key",
+          "amazon-bedrock": "api_key",
+        },
       })
-    ).toEqual({ OPENAI_OAUTH_MANAGED: "1", USER_BUILD_VAR: "keep" });
+    ).toEqual({
+      USER_BUILD_VAR: "keep",
+      OPENAI_OAUTH_MANAGED: "1",
+      XAI_OAUTH_MANAGED: "1",
+      ANTHROPIC_OAUTH_MANAGED: "1",
+    });
   });
 });
 
-describe("getProviderAuthenticationError", () => {
-  it("rejects a Grok launch whose legacy fallback has no usable xAI credential", () => {
-    expect(
-      getProviderAuthenticationError(
-        "xai/grok-4.7",
-        {},
-        {
-          openai: "legacy_scoped_oauth",
-          xai: "legacy_scoped_oauth",
-          anthropic: "api_key",
-        }
-      )
-    ).toEqual({
-      provider: "xai",
-      message:
-        "No xAI authentication is configured for this session. Select a connected SuperGrok account, configure an xAI default, or provide XAI_API_KEY, then create a new session.",
-    });
-  });
+describe("google-vertex managed env", () => {
+  const modes = (vertex: "api_key" | "provider_account") =>
+    ({ ...API_KEY_MODES, "google-vertex": vertex }) as const;
 
-  it.each([
-    ["provider account", { XAI_OAUTH_MANAGED: "1" }, "provider_account"],
-    ["API key", { XAI_API_KEY: "configured" }, "api_key"],
-    ["legacy refresh token", { XAI_OAUTH_MANAGED: "1" }, "legacy_scoped_oauth"],
-  ] as const)("accepts xAI %s authentication", (_label, sandboxEnv, authMode) => {
+  it("never lets user secrets define the reserved Vertex names", () => {
+    const env = prepareManagedProviderEnv({
+      exposedSecrets: {
+        GOOGLE_VERTEX_PROJECT: "leaked",
+        google_vertex_location: "leaked",
+        GOOGLE_VERTEX_LABELS_JSON: "{}",
+        GOOGLE_VERTEX_CREDENTIALS_JSON: "{}",
+        KEEP: "1",
+      },
+      providerAuthModes: modes("api_key"),
+    });
+    expect(env).toEqual({ KEEP: "1" });
+  });
+  const KEYLESS_ENV = { GOOGLE_VERTEX_PROJECT: "adc", GOOGLE_VERTEX_LOCATION: "global" };
+
+  it("folds the keyless configuration in provider_account mode and marks the provider managed", () => {
     expect(
-      getProviderAuthenticationError("xai/grok-4.7", sandboxEnv, {
-        openai: "legacy_scoped_oauth",
-        xai: authMode,
-        anthropic: "api_key",
+      prepareManagedProviderEnv({
+        exposedSecrets: { USER_BUILD_VAR: "keep", GOOGLE_VERTEX_CREDENTIALS_JSON: "stale" },
+        providerAuthModes: modes("provider_account"),
+        providerAccountEnv: { "google-vertex": KEYLESS_ENV },
       })
-    ).toBeNull();
+    ).toEqual({ USER_BUILD_VAR: "keep", ...KEYLESS_ENV, GOOGLE_VERTEX_ADC_MANAGED: "1" });
   });
 
-  it("rejects explicit OpenAI API-key mode without an API key", () => {
+  it("does not fold the keyless configuration in api_key mode", () => {
     expect(
-      getProviderAuthenticationError(
-        "openai/gpt-6.2-sol",
-        {},
-        {
-          openai: "api_key",
-          xai: "legacy_scoped_oauth",
-          anthropic: "api_key",
-        }
-      )?.message
-    ).toContain("OPENAI_API_KEY");
+      prepareManagedProviderEnv({
+        exposedSecrets: {},
+        providerAuthModes: modes("api_key"),
+        providerAccountEnv: { "google-vertex": KEYLESS_ENV },
+        providerApiKeyEnv: {
+          "google-vertex": { GOOGLE_VERTEX_CREDENTIALS_JSON: "{}", GOOGLE_VERTEX_PROJECT: "sa" },
+        },
+      })
+    ).toEqual({ GOOGLE_VERTEX_CREDENTIALS_JSON: "{}", GOOGLE_VERTEX_PROJECT: "sa" });
   });
 
-  it("rejects a Z.AI Coding Plan launch without a supported API key", () => {
+  it("skips the stored service account in provider_account mode", () => {
     expect(
-      getProviderAuthenticationError(
-        "zai-coding-plan/glm-5.3-flash",
-        {},
-        {
-          openai: "legacy_scoped_oauth",
-          xai: "legacy_scoped_oauth",
-          anthropic: "api_key",
-        }
-      )
+      prepareManagedProviderEnv({
+        exposedSecrets: {},
+        providerAuthModes: modes("provider_account"),
+        providerAccountEnv: { "google-vertex": KEYLESS_ENV },
+        providerApiKeyEnv: { "google-vertex": { GOOGLE_VERTEX_CREDENTIALS_JSON: "{}" } },
+      })
+    ).not.toHaveProperty("GOOGLE_VERTEX_CREDENTIALS_JSON");
+  });
+
+  it("is not managed in provider_account mode without a configuration", () => {
+    expect(
+      prepareManagedProviderEnv({
+        exposedSecrets: {},
+        providerAuthModes: modes("provider_account"),
+      })
+    ).toEqual({});
+  });
+
+  it("filters a spoofed managed marker out of user secrets", () => {
+    expect(
+      prepareManagedProviderEnv({
+        exposedSecrets: { GOOGLE_VERTEX_ADC_MANAGED: "1" },
+        providerAuthModes: modes("api_key"),
+      })
+    ).toEqual({});
+  });
+
+  it("requires the marker in provider_account mode and the service account JSON in api_key mode", () => {
+    const issue = (mode: "api_key" | "provider_account", env: Record<string, string>) =>
+      getProviderAuthenticationError("google-vertex/gemini-4-hydrogen", env, modes(mode));
+    expect(issue("api_key", {})?.provider).toBe("google-vertex");
+    expect(issue("api_key", { GOOGLE_VERTEX_CREDENTIALS_JSON: "{}" })).toBeNull();
+    expect(issue("api_key", { GOOGLE_VERTEX_ADC_MANAGED: "1" })).not.toBeNull();
+    expect(issue("provider_account", { GOOGLE_VERTEX_ADC_MANAGED: "1" })).toBeNull();
+    expect(issue("provider_account", { GOOGLE_VERTEX_CREDENTIALS_JSON: "{}" })).not.toBeNull();
+  });
+});
+
+describe("amazon-bedrock managed env", () => {
+  const modes = (bedrock: "api_key" | "provider_account") =>
+    ({ ...API_KEY_MODES, "amazon-bedrock": bedrock }) as const;
+  const KEYLESS_ENV = { AWS_BEDROCK_REGION: "eu-west-1" };
+
+  it("strips only the Bedrock names from user secrets, keeping generic AWS names", () => {
+    const env = prepareManagedProviderEnv({
+      exposedSecrets: {
+        AWS_BEARER_TOKEN_BEDROCK: "leaked",
+        aws_bedrock_region: "leaked",
+        AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED: "1",
+        AWS_REGION: "mine",
+        AWS_ACCESS_KEY_ID: "mine",
+        AWS_PROFILE: "mine",
+      },
+      providerAuthModes: modes("api_key"),
+    });
+    expect(env).toEqual({ AWS_REGION: "mine", AWS_ACCESS_KEY_ID: "mine", AWS_PROFILE: "mine" });
+  });
+
+  it("folds the region and the marker in provider_account mode, never a key", () => {
+    expect(
+      prepareManagedProviderEnv({
+        exposedSecrets: { AWS_REGION: "mine" },
+        providerAuthModes: modes("provider_account"),
+        providerAccountEnv: { "amazon-bedrock": KEYLESS_ENV },
+        providerApiKeyEnv: { "amazon-bedrock": { AWS_BEARER_TOKEN_BEDROCK: "ABSK" } },
+      })
     ).toEqual({
-      provider: "zai-coding-plan",
-      message:
-        "No Z.AI Coding Plan authentication is configured for this session. Provide ZHIPU_API_KEY, then create a new session.",
+      AWS_REGION: "mine",
+      ...KEYLESS_ENV,
+      AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED: "1",
     });
   });
 
-  it("accepts the upstream Z.AI Coding Plan API key", () => {
+  it("injects the key and region in api_key mode, with no marker", () => {
     expect(
-      getProviderAuthenticationError(
-        "zai-coding-plan/glm-5.3",
-        { ZHIPU_API_KEY: "configured" },
-        {
-          openai: "legacy_scoped_oauth",
-          xai: "legacy_scoped_oauth",
-          anthropic: "api_key",
-        }
-      )
-    ).toBeNull();
+      prepareManagedProviderEnv({
+        exposedSecrets: {},
+        providerAuthModes: modes("api_key"),
+        providerAccountEnv: { "amazon-bedrock": KEYLESS_ENV },
+        providerApiKeyEnv: {
+          "amazon-bedrock": { AWS_BEARER_TOKEN_BEDROCK: "ABSK", AWS_BEDROCK_REGION: "us-west-2" },
+        },
+      })
+    ).toEqual({ AWS_BEARER_TOKEN_BEDROCK: "ABSK", AWS_BEDROCK_REGION: "us-west-2" });
   });
 
-  it("does not validate providers outside subscription account routing", () => {
+  it("is not managed in provider_account mode without a configuration", () => {
     expect(
-      getProviderAuthenticationError(
-        "anthropic/claude-opus-5-5",
-        {},
-        {
-          openai: "legacy_scoped_oauth",
-          xai: "legacy_scoped_oauth",
-          anthropic: "api_key",
-        }
-      )
-    ).toBeNull();
+      prepareManagedProviderEnv({
+        exposedSecrets: {},
+        providerAuthModes: modes("provider_account"),
+      })
+    ).toEqual({});
+  });
+
+  it("requires the marker in provider_account mode and the key in api_key mode", () => {
+    const issue = (mode: "api_key" | "provider_account", env: Record<string, string>) =>
+      getProviderAuthenticationError("amazon-bedrock/amazon.nova-pro-v1:0", env, modes(mode));
+    expect(issue("api_key", {})?.provider).toBe("amazon-bedrock");
+    expect(issue("api_key", { AWS_BEARER_TOKEN_BEDROCK: "ABSK" })).toBeNull();
+    expect(issue("api_key", { AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED: "1" })).not.toBeNull();
+    expect(issue("provider_account", { AWS_BEDROCK_DEFAULT_CREDENTIALS_MANAGED: "1" })).toBeNull();
+    expect(issue("provider_account", { AWS_BEARER_TOKEN_BEDROCK: "ABSK" })).not.toBeNull();
   });
 });

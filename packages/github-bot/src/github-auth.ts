@@ -1,5 +1,7 @@
 import { DEFAULT_APP_NAME } from "@open-inspect/shared/app-name";
+import { encodeRepositoryPathSegments } from "@open-inspect/shared/types/repositories";
 import { z } from "zod";
+import { pullRequestResponseSchema, type PullRequestResponse } from "./payload-schemas";
 
 export const GITHUB_API_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -156,6 +158,36 @@ export async function checkSenderPermission(
   }
 }
 
+/** Reads one pull request; null when it cannot be read or parsed. */
+export async function fetchPullRequest(
+  token: string,
+  owner: string,
+  repo: string,
+  pullNumber: number,
+  userAgent: string = DEFAULT_APP_NAME
+): Promise<PullRequestResponse | null> {
+  const repositoryPath = encodeRepositoryPathSegments({ repoOwner: owner, repoName: repo });
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${repositoryPath}/pulls/${pullNumber}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": userAgent,
+        },
+        signal: AbortSignal.timeout(GITHUB_API_REQUEST_TIMEOUT_MS),
+      }
+    );
+    if (!response.ok) return null;
+    const parsed = pullRequestResponseSchema.safeParse(await response.json());
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function postReaction(
   token: string,
   url: string,
@@ -201,5 +233,101 @@ export async function postIssueComment(
     return response.ok;
   } catch {
     return false;
+  }
+}
+
+export type CommitStatusState = "pending" | "success" | "failure" | "error";
+
+function githubJsonHeaders(token: string, userAgent: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": userAgent,
+  };
+}
+
+/** Write a commit status. Returns the HTTP status, or null when the request did not complete. */
+export async function postCommitStatus(
+  token: string,
+  params: {
+    repositoryPath: string;
+    sha: string;
+    state: CommitStatusState;
+    context: string;
+    description: string;
+    targetUrl: string;
+  },
+  userAgent: string = DEFAULT_APP_NAME
+): Promise<number | null> {
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${params.repositoryPath}/statuses/${params.sha}`,
+      {
+        method: "POST",
+        headers: githubJsonHeaders(token, userAgent),
+        body: JSON.stringify({
+          state: params.state,
+          context: params.context,
+          description: params.description,
+          target_url: params.targetUrl,
+        }),
+        signal: AbortSignal.timeout(GITHUB_API_REQUEST_TIMEOUT_MS),
+      }
+    );
+    await response.body?.cancel();
+    return response.status;
+  } catch {
+    return null;
+  }
+}
+
+const commitStatusesResponseSchema = z.array(
+  z.object({ context: z.string(), state: z.string(), target_url: z.string().nullable() })
+);
+
+/** Statuses of one commit read per page: GitHub lists them newest first. */
+const COMMIT_STATUS_READ_PAGE_SIZE = 100;
+
+/** Pages read before giving up: GitHub caps a commit at 1000 statuses, so this reaches them all. */
+const COMMIT_STATUS_READ_MAX_PAGES = 10;
+
+export interface LatestCommitStatus {
+  state: string;
+  targetUrl: string | null;
+}
+
+/**
+ * The newest status `context` has on a commit: null when the commit has none, undefined when a
+ * page could not be read. Other contexts' statuses written since push it down the newest-first
+ * listing, so later pages are read until it is found.
+ */
+export async function readLatestCommitStatus(
+  token: string,
+  params: { repositoryPath: string; sha: string; context: string },
+  userAgent: string = DEFAULT_APP_NAME
+): Promise<LatestCommitStatus | null | undefined> {
+  try {
+    for (let page = 1; page <= COMMIT_STATUS_READ_MAX_PAGES; page++) {
+      const response = await fetch(
+        `https://api.github.com/repos/${params.repositoryPath}/commits/${params.sha}/statuses?per_page=${COMMIT_STATUS_READ_PAGE_SIZE}&page=${page}`,
+        {
+          headers: githubJsonHeaders(token, userAgent),
+          signal: AbortSignal.timeout(GITHUB_API_REQUEST_TIMEOUT_MS),
+        }
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const parsed = commitStatusesResponseSchema.safeParse(await response.json());
+      if (!parsed.success) return undefined;
+      const latest = parsed.data.find((status) => status.context === params.context);
+      if (latest) return { state: latest.state, targetUrl: latest.target_url };
+      if (parsed.data.length < COMMIT_STATUS_READ_PAGE_SIZE) return null;
+    }
+    return null;
+  } catch {
+    return undefined;
   }
 }

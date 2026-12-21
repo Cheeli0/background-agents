@@ -6,8 +6,11 @@
  */
 
 import type { Env } from "../types";
-import type { AgentResponse } from "@open-inspect/shared/types/artifacts";
-import { extractAgentResponse as sharedExtract } from "@open-inspect/shared/completion/extractor";
+import type { AgentResponse, ToolCallSummary } from "@open-inspect/shared/types/artifacts";
+import {
+  extractAgentResponse as sharedExtract,
+  fetchToolCallSummaries as sharedFetchToolCalls,
+} from "@open-inspect/shared/completion/extractor";
 import { resolveOutboundCredential } from "@open-inspect/shared/service-auth";
 import { createLogger } from "../logger";
 
@@ -26,6 +29,28 @@ export async function extractAgentResponse(
   traceId?: string
 ): Promise<AgentResponse> {
   return sharedExtract(
+    {
+      fetcher: env.CONTROL_PLANE,
+      auth: resolveOutboundCredential("slack-bot", env),
+      readPurpose: "slack-post",
+      log,
+    },
+    sessionId,
+    messageId,
+    traceId,
+    `slack:${channel}`
+  );
+}
+
+/** Read only a message's tool calls, for its progress message. Throws on a failed read. */
+export async function fetchToolCalls(
+  env: Env,
+  sessionId: string,
+  messageId: string,
+  channel: string,
+  traceId?: string
+): Promise<ToolCallSummary[]> {
+  return sharedFetchToolCalls(
     {
       fetcher: env.CONTROL_PLANE,
       auth: resolveOutboundCredential("slack-bot", env),

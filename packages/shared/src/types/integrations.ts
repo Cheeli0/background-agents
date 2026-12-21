@@ -1,6 +1,8 @@
 // Integration settings types
 
 import { harnessIdSchema } from "../harnesses";
+import { classificationConfigurationIssueSchema } from "../classification";
+import { modelProviderSelectionsSchema } from "./provider-accounts";
 import { escapeRegExp } from "../regex";
 import { z } from "zod";
 import { teamSettingsSchema } from "./teams";
@@ -62,13 +64,36 @@ export const GITHUB_AUTOFIX_DEFAULTS: ResolvedGitHubAutofixSettings = {
   maxAttemptsPerPrPer24Hours: GITHUB_AUTOFIX_DEFAULT_ATTEMPT_LIMIT,
 };
 
+/**
+ * Well-known third-party review bots and the exact login the GitHub REST API returns as
+ * `review.user.login`. Autofix compares that login case-insensitively against `allowedReviewBots`;
+ * a webhook payload may display a different value (for example `Copilot`).
+ */
+export const GITHUB_AUTOFIX_KNOWN_REVIEW_BOTS = [
+  { name: "GitHub Copilot code review", login: "copilot-pull-request-reviewer[bot]" },
+  { name: "CodeRabbit", login: "coderabbitai[bot]" },
+] as const;
+
 /** Overridable behavior settings for the GitHub bot. Used at both global and repo levels. */
 export const githubBotSettingsSchema = z.strictObject({
   autoReviewOnOpen: z.boolean().optional(),
   model: z.string().optional(),
   harness: harnessIdSchema.optional(),
   reasoningEffort: z.string().optional(),
+  /**
+   * How each provider authenticates for sessions this integration starts: a specific
+   * subscription account or API key, per provider. Unset providers use their default
+   * connection under Settings › Model Providers.
+   */
+  providerSelections: modelProviderSelectionsSchema.optional(),
   allowedTriggerUsers: z.array(z.string()).optional(),
+  /**
+   * Logins that may trigger the bot in addition to senders with write access, such as a GitHub
+   * App's bot login: an App is never a repository collaborator, so GitHub reports its permission
+   * as `none`. Applies only while `allowedTriggerUsers` is unset, since an explicit allowlist is
+   * the complete list.
+   */
+  additionalTriggerUsers: z.array(z.string()).optional(),
   codeReviewInstructions: z.string().optional(),
   commentActionInstructions: z.string().optional(),
   autofix: githubAutofixSettingsSchema.optional(),
@@ -121,6 +146,12 @@ export const linearBotSettingsSchema = z.strictObject({
   harness: harnessIdSchema.optional(),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
+  /**
+   * How each provider authenticates for sessions this integration starts: a specific
+   * subscription account or API key, per provider. Unset providers use their default
+   * connection under Settings › Model Providers.
+   */
+  providerSelections: modelProviderSelectionsSchema.optional(),
   allowUserPreferenceOverride: z.boolean().optional(),
   allowLabelModelOverride: z.boolean().optional(),
   emitToolProgressActivities: z.boolean().optional(),
@@ -136,6 +167,11 @@ export const DEFAULT_LINEAR_UNBOUND_CHANNELS: LinearUnboundChannels = "workspace
 /** Global Linear defaults include workspace-wide policy that repo overrides cannot change. */
 export const linearBotGlobalSettingsSchema = linearBotSettingsSchema.extend({
   unboundChannels: linearUnboundChannelsSchema.optional(),
+  /**
+   * Model that classifies an issue's repository (global-only). Required on save; a row stored
+   * before it existed still reads, and reports not configured. See `checkClassificationModel`.
+   */
+  classificationModel: z.string().optional(),
 });
 
 export type LinearBotGlobalSettings = z.infer<typeof linearBotGlobalSettingsSchema>;
@@ -475,15 +511,15 @@ export const slackUnboundChannelsSchema = z.enum(["workspace", "reject"]);
 export type SlackUnboundChannels = z.infer<typeof slackUnboundChannelsSchema>;
 export const DEFAULT_SLACK_UNBOUND_CHANNELS: SlackUnboundChannels = "workspace";
 
-/** What a Slack routing rule points at: a repository or a saved environment. */
-export type SlackRoutingTargetType = "repository" | "environment";
+/** The target of a Slack routing rule, including sessions without a repository. */
+export type SlackRoutingTargetType = "repository" | "environment" | "none";
 
-export const slackRoutingTargetTypeSchema = z.enum(["repository", "environment"]);
+export const slackRoutingTargetTypeSchema = z.enum(["repository", "environment", "none"]);
 
 /**
  * A workspace-wide keyword→target routing rule for Slack. When a Slack
  * message contains the keyword, the bot routes the agent to the target
- * repository or environment deterministically, before falling back to LLM
+ * repository, environment, or empty sandbox before falling back to LLM
  * classification.
  */
 export const slackRoutingRuleSchema = z.object({
@@ -492,7 +528,7 @@ export const slackRoutingRuleSchema = z.object({
   /**
    * Canonical "owner/name" (lowercase) of the target repository, or — when
    * `targetType` is `"environment"` — the stable environment id (`env_…`),
-   * never the rename-able display name.
+   * never the rename-able display name. For `targetType: "none"`, use "none".
    */
   target: z.string(),
   /** Absent means "repository" (every rule stored before environments existed). */
@@ -536,13 +572,22 @@ export const slackGlobalSettingsSchema = slackRepoSettingsSchema.extend({
   /** Preferred harness for new sessions; see `resolveHarnessForModel`. */
   harness: harnessIdSchema.optional(),
   model: z.string().optional(),
+  /** Per-provider authentication for Slack sessions; see `githubBotSettingsSchema`. */
+  providerSelections: modelProviderSelectionsSchema.optional(),
   mentionsPolicy: z.enum(["allow", "escape", "strip"]).optional(),
   /** Ownership policy for Slack channels without a Team binding (global-only). */
   unboundChannels: slackUnboundChannelsSchema.optional(),
-  /** Workspace-wide keyword→repository routing rules (global-only, like mentionsPolicy). */
+  /** Require Slack users to have a linked GitHub identity before creating a session (global-only). */
+  requireLinkedGitHub: z.boolean().optional(),
+  /** Workspace-wide keyword-to-target routing rules (global-only, like mentionsPolicy). */
   routingRules: z.array(slackRoutingRuleSchema.strict()).optional(),
   /** Custom instructions appended to the first prompt of every Slack-initiated session. */
   sessionInstructions: z.string().optional(),
+  /**
+   * Model that classifies a message's launch target (global-only). Required on save; a row stored
+   * before it existed still reads, and reports not configured. See `checkClassificationModel`.
+   */
+  classificationModel: z.string().optional(),
 });
 
 export type SlackGlobalSettings = z.infer<typeof slackGlobalSettingsSchema>;
@@ -569,13 +614,18 @@ export function normalizeRoutingRules(rules: SlackRoutingRule[] | undefined): Sl
     const keyword = typeof rule?.keyword === "string" ? rule.keyword.trim().toLowerCase() : "";
     const rawTarget = typeof rule?.target === "string" ? rule.target.trim() : "";
     const isEnvironment = rule?.targetType === "environment";
-    const target = isEnvironment ? rawTarget : rawTarget.toLowerCase();
+    const isNone = rule?.targetType === "none";
+    const target = isNone ? "none" : isEnvironment ? rawTarget : rawTarget.toLowerCase();
     if (!keyword || !target) continue;
-    const dedupeKey = `${keyword} ${isEnvironment ? "environment" : "repository"} ${target}`;
+    const dedupeKey = `${keyword} ${isNone ? "none" : isEnvironment ? "environment" : "repository"} ${target}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     normalized.push(
-      isEnvironment ? { keyword, target, targetType: "environment" } : { keyword, target }
+      isNone
+        ? { keyword, target, targetType: "none" }
+        : isEnvironment
+          ? { keyword, target, targetType: "environment" }
+          : { keyword, target }
     );
     if (normalized.length >= MAX_SLACK_ROUTING_RULES) break;
   }
@@ -686,6 +736,18 @@ export function getIntegrationRepoSettingsSchema(
 ) {
   return integrationSettingsSchemas[integrationId].repo;
 }
+
+/**
+ * Whether an integration whose bot classifies targets (Slack, Linear) is fully configured, returned
+ * as `status` by `GET /integration-settings/{slack,linear}`. `botDeployed` is false when the
+ * deployment runs without that bot, so clients can hide the "not configured" state there.
+ */
+export const integrationConfigurationStatusSchema = z.object({
+  configured: z.boolean(),
+  botDeployed: z.boolean(),
+  issues: z.array(classificationConfigurationIssueSchema),
+});
+export type IntegrationConfigurationStatus = z.infer<typeof integrationConfigurationStatusSchema>;
 
 /** Maps each storage key to types inferred from its runtime schemas. */
 export type IntegrationSettingsMap = {

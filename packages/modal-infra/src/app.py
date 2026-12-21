@@ -28,7 +28,7 @@ app = modal.App(APP_NAME)
 # Image for Modal functions (not sandbox)
 # Includes all dependencies needed by the function modules at import time
 function_image = (
-    modal.Image.debian_slim(python_version="3.12")
+    modal.Image.debian_slim(python_version="3.14")
     .pip_install(
         "pydantic>=2.0",
         "httpx",

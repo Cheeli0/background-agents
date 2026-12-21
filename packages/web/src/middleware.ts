@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceApiMutationRequest } from "@/lib/bff-request-guard";
 import {
   applyCorrelationHeaders,
   createRequestId,
@@ -12,6 +13,12 @@ export function middleware(request: NextRequest) {
     traceId: resolveTraceId(request.headers.get("x-trace-id")),
     requestId: createRequestId(),
   };
+
+  const rejection = enforceApiMutationRequest(request, request.nextUrl.pathname);
+  if (rejection) {
+    applyCorrelationHeaders(rejection.headers, correlation);
+    return rejection;
+  }
 
   const requestHeaders = new Headers(request.headers);
   applyCorrelationHeaders(requestHeaders, correlation);

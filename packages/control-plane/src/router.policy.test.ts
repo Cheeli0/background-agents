@@ -31,6 +31,29 @@ describe("route policy table", () => {
     expect(routeFor("POST", "/github/route")).toBeUndefined();
   });
 
+  it("restricts review supersession to the github-bot service", () => {
+    expect(routeFor("POST", "/github/reviews/supersede")).toMatchObject({
+      authentication: { kind: "service" },
+      authorization: { kind: "service", services: ["github-bot"] },
+      supportedScmProviders: ["github"],
+      cacheControl: "private, no-store",
+    });
+    expect(routeFor("GET", "/github/reviews/supersede")).toBeUndefined();
+  });
+
+  it("restricts each classify route to its own bot", () => {
+    for (const integration of ["slack", "linear"]) {
+      expect(routeFor("POST", `/integrations/${integration}/classify`)).toMatchObject({
+        authentication: { kind: "service" },
+        authorization: { kind: "service", services: [`${integration}-bot`], actor: "optional" },
+        supportedScmProviders: "all",
+        cacheControl: "private, no-store",
+      });
+      expect(routeFor("GET", `/integrations/${integration}/classify`)).toBeUndefined();
+    }
+    expect(routeFor("POST", "/integrations/github/classify")).toBeUndefined();
+  });
+
   it("does not expose a member-facing team activity route", () => {
     expect(routeFor("GET", "/teams/team-1/activity")).toBeUndefined();
     expect(routeFor("GET", "/audit-events")?.authorization).toMatchObject({
@@ -40,11 +63,11 @@ describe("route policy table", () => {
   });
 
   it("publishes the complete canonical route catalog", () => {
-    expect(routes).toHaveLength(261);
+    expect(routes).toHaveLength(280);
 
     const paths = routes.map((route) => route.path);
-    expect(new Set(paths).size).toBe(200);
-    expect(new Set(routes.map((route) => `${route.method}:${route.path}`)).size).toBe(261);
+    expect(new Set(paths).size).toBe(216);
+    expect(new Set(routes.map((route) => `${route.method}:${route.path}`)).size).toBe(280);
     expect(routeFor("POST", "/sessions/session-1/sandbox-bootstrap")).toMatchObject({
       authentication: { kind: "handler-authenticated" },
       supportedScmProviders: "all",
@@ -54,6 +77,81 @@ describe("route policy table", () => {
       supportedScmProviders: "all",
       cacheControl: "private, no-store",
     });
+  });
+
+  it("limits the GitHub App configuration check to integration managers, with no token access", () => {
+    const route = routeFor("POST", "/integration-settings/github/app-configuration/check");
+
+    expect(route).toMatchObject({
+      authentication: { kind: "user-or-service" },
+      authorization: {
+        kind: "active-user",
+        allOf: [{ kind: "permission", permission: "integrations.manage" }],
+        service: { kind: "actor" },
+        auditAllowed: true,
+      },
+      supportedScmProviders: ["github"],
+      cacheControl: "private, no-store",
+    });
+    expect(route).not.toHaveProperty("personalAccessTokens");
+    // No bot may call it without a user to act for.
+    expect(
+      route?.authorization.kind === "active-user" && route.authorization.service.kind === "actor"
+        ? route.authorization.service.actorlessGrants
+        : "not an actor policy"
+    ).toBeUndefined();
+    expect(routeFor("GET", "/integration-settings/github/app-configuration/check")).toBeUndefined();
+  });
+
+  it("serves the hosted MCP server only to the web app, granting nothing itself", () => {
+    // Each tool call is admitted by the route it reaches using the forwarded PAT; /internal/mcp
+    // authenticates the web-service boundary at admission and must never accept a PAT for a route
+    // of its own.
+    for (const method of ["POST", "GET", "DELETE"] as const) {
+      expect(routeFor(method, "/internal/mcp")).toMatchObject({
+        authentication: { kind: "web-service" },
+        authorization: { kind: "none" },
+        supportedScmProviders: "all",
+        cacheControl: "no-store",
+      });
+      expect(routeFor(method, "/internal/mcp")).not.toHaveProperty("personalAccessTokens");
+    }
+  });
+
+  it("serves OAuth sign-in for MCP clients without accepting a token anywhere in it", () => {
+    // The web app publishes the resource metadata, issuer metadata, and forwards the token
+    // endpoint; nothing else may call them.
+    for (const [method, path] of [
+      ["GET", "/internal/oauth/protected-resource-metadata"],
+      ["GET", "/internal/oauth/authorization-server-metadata"],
+      ["POST", "/internal/oauth/token"],
+    ] as const) {
+      expect(routeFor(method, path)).toMatchObject({
+        authentication: { kind: "web-service" },
+        authorization: { kind: "none" },
+        cacheControl: "no-store",
+      });
+    }
+    // Consent is a signed-in, active user acting for themselves in the browser.
+    for (const path of ["/oauth/authorize/check", "/oauth/authorize/approve"]) {
+      expect(routeFor("POST", path)).toMatchObject({
+        authentication: { kind: "user" },
+        authorization: { kind: "active-self" },
+        cacheControl: "private, no-store",
+      });
+    }
+    // No token takes part in issuing another.
+    for (const [method, path] of [
+      ["GET", "/internal/oauth/protected-resource-metadata"],
+      ["GET", "/internal/oauth/authorization-server-metadata"],
+      ["POST", "/internal/oauth/token"],
+      ["POST", "/oauth/authorize/check"],
+      ["POST", "/oauth/authorize/approve"],
+    ] as const) {
+      expect(routeFor(method, path), `${method} ${path}`).not.toHaveProperty(
+        "personalAccessTokens"
+      );
+    }
   });
 
   it("requires an audited human settings writer to revoke personal MCP connections", () => {
@@ -70,7 +168,20 @@ describe("route policy table", () => {
     });
   });
 
-  it("gates member merges on the merge grant, with member reads for previews", () => {
+  it("gates member reads and merges on their respective permissions", () => {
+    for (const path of ["/members", "/members/user-1"]) {
+      const route = routeFor("GET", path);
+      expect(route, `GET ${path}`).toMatchObject({
+        authentication: { kind: "user" },
+        authorization: {
+          kind: "active-user",
+          allOf: [{ kind: "permission", permission: "workspace.members.read" }],
+          auditAllowed: false,
+        },
+        cacheControl: "private, no-store",
+      });
+      expect(route?.personalAccessTokens, `GET ${path}`).toBeUndefined();
+    }
     expect(routeFor("POST", "/members/merge/preview")?.authorization).toMatchObject({
       kind: "active-user",
       allOf: [{ permission: "workspace.members.merge" }, { permission: "workspace.members.read" }],
@@ -186,7 +297,6 @@ describe("route policy table", () => {
   it.each([
     ["GET", "/sessions/inbox", "/sessions/:id"],
     ["GET", "/sessions/export", "/sessions/:id"],
-    ["GET", "/model-provider-accounts/legacy-credentials", "/model-provider-accounts/:id"],
   ])("orders the static overlap %s %s before %s", (method, staticPath, dynamicPath) => {
     const staticIndex = routes.findIndex(
       (route) => route.method === method && route.path === staticPath
@@ -315,7 +425,12 @@ describe("route policy table", () => {
       ],
     ],
     ["GET", "/integration-settings/slack/watched-channels", [{ service: "slack-bot" }]],
-    ["GET", "/model-preferences", [{ service: "slack-bot" }, { service: "github-bot" }]],
+    ["GET", "/model-providers", [{ service: "slack-bot" }, { service: "github-bot" }]],
+    [
+      "GET",
+      "/model-preferences",
+      [{ service: "slack-bot" }, { service: "github-bot" }, { service: "linear-bot" }],
+    ],
     ["GET", "/automations", [{ service: "slack-bot" }]],
     ["GET", "/automations/auto-1", [{ service: "slack-bot" }]],
     ["GET", "/automations/auto-1/invocations", [{ service: "slack-bot" }]],
@@ -323,6 +438,7 @@ describe("route policy table", () => {
     ["GET", "/integration-settings/slack/channels", [{ service: "slack-bot" }]],
     ["GET", "/sessions/session-1/events", [{ service: "slack-bot" }, { service: "linear-bot" }]],
     ["GET", "/sessions/session-1/artifacts", [{ service: "slack-bot" }, { service: "linear-bot" }]],
+    ["GET", "/sessions/session-1/messages", [{ service: "slack-bot", slackPostOnly: true }]],
   ])("declares the exact actorless grants for %s %s", (method, path, expected) => {
     const authorization = routeFor(method, path)?.authorization;
     expect(["active-user", "active-global"]).toContain(authorization?.kind);
@@ -356,6 +472,7 @@ describe("route policy table", () => {
       routeFor("GET", "/integration-settings/slack"),
       routeFor("GET", "/integration-settings/github/resolved/acme/widgets"),
       routeFor("GET", "/integration-settings/slack/watched-channels"),
+      routeFor("GET", "/model-providers"),
       routeFor("GET", "/model-preferences"),
       routeFor("GET", "/automations"),
       routeFor("GET", "/automations/auto-1"),
@@ -364,6 +481,7 @@ describe("route policy table", () => {
       routeFor("GET", "/integration-settings/slack/channels"),
       routeFor("GET", "/sessions/session-1/events"),
       routeFor("GET", "/sessions/session-1/artifacts"),
+      routeFor("GET", "/sessions/session-1/messages"),
       routeFor("POST", "/sessions/session-1/stop"),
       routeFor("GET", "/sessions/session-1/media/artifact-1"),
     ]);
@@ -408,7 +526,11 @@ describe("route policy table", () => {
       kind: "active-global",
       service: {
         kind: "actor",
-        actorlessGrants: [{ service: "slack-bot" }, { service: "github-bot" }],
+        actorlessGrants: [
+          { service: "slack-bot" },
+          { service: "github-bot" },
+          { service: "linear-bot" },
+        ],
       },
     });
     expect(routeFor("GET", "/sessions")?.authorization).toMatchObject({
@@ -549,9 +671,15 @@ describe("route policy table", () => {
       "user",
     ],
     ["DELETE", `/model-provider-accounts/anthropic/authorization-codes/${"0".repeat(64)}`, "user"],
-    ["GET", "/model-provider-accounts/legacy-credentials", "user"],
     ["GET", "/model-provider-account-defaults", "user"],
     ["PUT", "/model-provider-account-defaults/openai", "user"],
+    ["PUT", "/model-provider-account-defaults/anthropic/api-key", "user"],
+    ["POST", "/model-providers/anthropic/api-keys", "user"],
+    ["POST", "/model-providers/anthropic/api-keys/verify", "user"],
+    ["PATCH", `/model-providers/anthropic/api-keys/${"0".repeat(32)}`, "user"],
+    ["DELETE", `/model-providers/anthropic/api-keys/${"0".repeat(32)}`, "user"],
+    ["POST", `/model-providers/anthropic/api-keys/${"0".repeat(32)}/verify`, "user"],
+    ["POST", "/admin/model-providers/migrate-secrets", "user"],
   ])("owns the auth policy for %s %s", (method, path, expectedKind) => {
     expect(routeFor(method, path)?.authentication.kind).toBe(expectedKind);
   });
@@ -582,8 +710,6 @@ describe("route policy table", () => {
     ["GET", "/sessions/session-1/commit-signing"],
     ["POST", "/sessions/session-1/commit-signing"],
     ["POST", "/sessions/parent-1/children/child-1/prompt"],
-    ["POST", "/sessions/session-1/openai-token-refresh"],
-    ["POST", "/sessions/session-1/xai-token-refresh"],
     ["GET", "/sessions/session-1/sandbox-skills"],
     ["POST", "/sessions/session-1/provider-auth/openai/access-token"],
     ["POST", "/sessions/session-1/provider-auth/anthropic/runtime-credential"],
@@ -663,7 +789,6 @@ describe("route policy table", () => {
     ["GET", "/sessions/session-1/tunnel-urls"],
     ["GET", "/sessions/session-1/commit-signing"],
     ["GET", "/sessions/session-1/participant-profiles"],
-    ["POST", "/sessions/session-1/openai-token-refresh"],
     ["GET", "/sessions/session-1/skills"],
     ["GET", "/sessions/session-1/diff"],
     ["POST", "/sessions/parent-1/children/child-1/prompt"],
@@ -852,6 +977,7 @@ describe("route principal policy", () => {
   it.each([
     { kind: "user" },
     { kind: "user-or-service" },
+    { kind: "user-or-service-with-sandbox-fallback", getSessionId: () => "session-1" },
     { kind: "web-service" },
     { kind: "service" },
   ] as const)(
@@ -866,14 +992,21 @@ describe("route principal policy", () => {
     }
   );
 
-  it.each([{ kind: "user" }, { kind: "user-or-service" }] as const)(
-    "admits a personal access token on a %o route that accepts one",
-    (authentication) => {
-      expect(
-        enforceRoutePrincipal({ authentication, personalAccessTokens: "accept" }, token)
-      ).toBeNull();
-    }
-  );
+  it.each([
+    { kind: "user" },
+    { kind: "user-or-service" },
+    { kind: "user-or-service-with-sandbox-fallback", getSessionId: () => "session-1" },
+  ] as const)("admits a personal access token on a %o route that accepts one", (authentication) => {
+    expect(
+      enforceRoutePrincipal({ authentication, personalAccessTokens: "accept" }, token)
+    ).toBeNull();
+    expect(
+      enforceRoutePrincipal(
+        { authentication, personalAccessTokens: { accept: true, requires: ["sessions.create"] } },
+        token
+      )
+    ).toBeNull();
+  });
 
   it("never admits a browser user or service through the token opt-in alone", () => {
     expect(
@@ -891,16 +1024,24 @@ describe("personal access token reach", () => {
     // gated by permissions a grant can narrow, which admit() enforces when the app is built.
     expect(
       routes
-        .filter((route) => route.personalAccessTokens === "accept")
+        .filter((route) => route.personalAccessTokens !== undefined)
         .map((route) => `${route.method} ${route.path}`)
         .sort()
     ).toEqual(
       [
+        "GET /analytics/dashboard",
         "GET /automations",
         "GET /automations/:id",
         "GET /automations/:id/invocations",
         "GET /automations/:id/runs/:runId",
+        "GET /environments",
+        "GET /me/teams",
+        "GET /model-preferences",
+        "GET /repos",
         "GET /sessions",
+        "GET /sessions/:id",
+        "GET /sessions/:id/children",
+        "GET /sessions/:id/children/:childId",
         "GET /sessions/:id/diff",
         "GET /sessions/:id/diff/:revisionId/files/:fileId",
         "GET /sessions/:id/events",
@@ -909,12 +1050,43 @@ describe("personal access token reach", () => {
         "GET /skills/:id",
         "POST /automations",
         "POST /automations/:id/trigger",
+        "PATCH /sessions/:id/title",
+        "POST /sessions",
+        "POST /sessions/:id/archive",
+        "POST /sessions/:id/prompt",
+        "POST /sessions/:id/stop",
+        "POST /sessions/:id/unarchive",
         "POST /skills/:id/reimport",
         "POST /skills/:id/reimport/preview",
         "POST /skills/import",
         "POST /skills/import/preview",
       ].sort()
     );
+  });
+
+  it("admits tokens to the discovery reads every browser user has only for creating sessions", () => {
+    // Teams and the model list have no permission requirement, since every active browser user
+    // needs them. A token reaches them only with sessions.create, the purpose it reads them for,
+    // and the requirement applies to tokens alone: the routes' authorization is unchanged.
+    for (const path of ["/me/teams", "/model-preferences"]) {
+      const route = routeFor("GET", path);
+      expect(route?.personalAccessTokens, path).toEqual({
+        accept: true,
+        requires: ["sessions.create"],
+      });
+      expect(route?.authorization, path).toMatchObject({ kind: "active-global" });
+    }
+    // The catalogs are gated by their own read permissions, which a grant narrows as usual.
+    expect(routeFor("GET", "/repos")?.personalAccessTokens).toBe("accept");
+    expect(routeFor("GET", "/repos")?.authorization).toMatchObject({
+      kind: "active-user",
+      allOf: [{ kind: "permission", permission: "repositories.read" }],
+    });
+    expect(routeFor("GET", "/environments")?.personalAccessTokens).toBe("accept");
+    expect(routeFor("GET", "/environments")?.authorization).toMatchObject({
+      kind: "active-user",
+      allOf: [{ kind: "permission", permission: "environments.read" }],
+    });
   });
 
   it("keeps destructive and administrative neighbours of opted-in routes closed to tokens", () => {
@@ -927,11 +1099,44 @@ describe("personal access token reach", () => {
       ["DELETE", "/skills/skill-1"],
       ["PUT", "/skills/skill-1"],
       ["POST", "/skills/preview"],
-      ["POST", "/sessions"],
       ["GET", "/sessions/session-1/tunnel-urls"],
       ["GET", "/sessions/session-1/sandbox-access"],
       ["GET", "/integration-settings/slack/watched-channels"],
+      ["POST", "/integration-settings/github/app-configuration/check"],
+      ["POST", "/sessions/session-1/pr"],
+      ["POST", "/sessions/session-1/attachments"],
+      ["POST", "/sessions/session-1/ws-token"],
+      ["POST", "/sessions/session-1/children"],
+      ["POST", "/sessions/session-1/children/child-1/prompt"],
+      ["POST", "/sessions/session-1/children/child-1/cancel"],
+      ["GET", "/sessions/session-1/participants"],
+      // Neighbours of the lifecycle routes that tokens reach: deleting, bulk archiving, and
+      // changing the cost limit, visibility, or collaborators stay closed.
+      ["DELETE", "/sessions/session-1"],
+      ["POST", "/sessions/batch-archive"],
+      ["PATCH", "/sessions/session-1/budget"],
+      ["PUT", "/sessions/session-1/visibility"],
+      ["PUT", "/sessions/session-1/collaborators/user-1"],
+      ["DELETE", "/sessions/session-1/collaborators/user-1"],
+      // Neighbours of the discovery reads: the team directory and a team's own routes, editing
+      // model preferences, and reading or changing one repository or environment stay closed.
+      ["GET", "/teams"],
+      ["GET", "/teams/team-1"],
+      ["GET", "/teams/team-1/members"],
+      ["GET", "/teams/team-1/repository-grants"],
+      ["PUT", "/model-preferences"],
+      ["PATCH", "/model-preferences"],
+      ["GET", "/model-providers"],
+      ["GET", "/repos/acme/widgets/metadata"],
+      ["PUT", "/repos/acme/widgets/metadata"],
+      ["GET", "/repos/acme/widgets/branches"],
+      ["POST", "/environments"],
+      ["GET", "/environments/env-1"],
+      ["PUT", "/environments/env-1"],
+      ["DELETE", "/environments/env-1"],
     ] as const) {
+      // A path that matched no route would pass vacuously.
+      expect(routeFor(method, path), `${method} ${path}`).toBeDefined();
       expect(routeFor(method, path)?.personalAccessTokens, `${method} ${path}`).toBeUndefined();
     }
   });

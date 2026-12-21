@@ -5,7 +5,8 @@
  * to ensure consistent behavior across control plane, web UI, and Slack bot.
  */
 
-import { SUBSCRIPTION_PROVIDER_IDS, type SubscriptionProviderId } from "./types/provider-accounts";
+import type { SubscriptionProviderId } from "./types/provider-accounts";
+import { getProviderForModelId, type ModelProviderId } from "./model-providers";
 
 /**
  * Reasoning effort levels supported across providers.
@@ -24,6 +25,8 @@ export interface ModelReasoningConfig {
 interface ModelCatalogGroup {
   category: string;
   enabledByDefault: boolean;
+  /** Excluded from MODEL_OPTIONS and UI listings unless the noop provider is enabled. */
+  hidden?: boolean;
   models: readonly ModelCatalogEntry[];
 }
 
@@ -58,6 +61,15 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["high", "max"], default: "max" },
       },
       {
+        id: "anthropic/claude-haiku-5-5",
+        name: "Claude Haiku 5.5",
+        description: "Latest Haiku, fast and efficient",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
         id: "anthropic/claude-sonnet-5-5",
         name: "Claude Sonnet 5.5",
         description: "Latest Sonnet, fast and intelligent",
@@ -80,6 +92,15 @@ export const MODEL_CATALOG = [
         id: "anthropic/claude-fable-5-1",
         name: "Claude Fable 5.1",
         description: "Demanding reasoning and long-horizon agentic work",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "anthropic/claude-fable-5-2",
+        name: "Claude Fable 5.2",
+        description: "Latest Fable, demanding reasoning and agentic work",
         reasoning: {
           efforts: ["low", "medium", "high", "xhigh", "max"],
           default: "high",
@@ -122,6 +143,16 @@ export const MODEL_CATALOG = [
         },
       },
       {
+        id: "openai/gpt-6.3-astra",
+        codex: { default: "low" },
+        name: "GPT-6.3 Astra",
+        description: "Flagship reasoning model for complex coding, design, and research",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "medium",
+        },
+      },
+      {
         id: "openai/gpt-6-luna",
         codex: {},
         name: "GPT-6 Luna",
@@ -143,12 +174,117 @@ export const MODEL_CATALOG = [
         description: "Moonshot AI",
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
-      { id: "opencode/minimax-m2.5", name: "MiniMax M2.5", description: "MiniMax" },
       {
-        id: "opencode/glm-5.2",
-        name: "GLM 5.2",
+        id: "opencode/kimi-k3.1-pro",
+        name: "Kimi K3.1 Pro",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/kimi-k3.1-pro-fast",
+        name: "Kimi K3.1 Pro Fast",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      { id: "opencode/minimax-m3", name: "MiniMax M3", description: "MiniMax" },
+      {
+        id: "opencode/minimax-m3.1-flash",
+        name: "MiniMax M3.1 Flash",
+        description: "MiniMax",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: undefined,
+        },
+      },
+      {
+        id: "opencode/qwen3.8-max",
+        name: "Qwen3.8 Max",
+        description: "Alibaba Cloud",
+        reasoning: { efforts: ["low", "medium", "xhigh"], default: undefined },
+      },
+      {
+        id: "opencode/qwen3.8-flash",
+        name: "Qwen3.8 Flash",
+        description: "Alibaba Cloud",
+        reasoning: { efforts: ["low", "medium", "xhigh"], default: undefined },
+      },
+      {
+        id: "opencode/qwen3.8-omni-flash",
+        name: "Qwen3.8 Omni Flash",
+        description: "Alibaba Cloud",
+        reasoning: { efforts: ["none", "low", "medium", "xhigh"], default: undefined },
+      },
+      {
+        id: "opencode/glm-5.3",
+        name: "GLM 5.3",
         description: "Z.ai",
-        reasoning: { efforts: ["high", "max"], default: undefined },
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/glm-5.3-fast",
+        name: "GLM 5.3 Fast",
+        description: "Z.ai",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/glm-5.3-flash",
+        name: "GLM 5.3 Flash",
+        description: "Z.ai",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+        description: "DeepSeek",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/deepseek-v4.1-flash-fast",
+        name: "DeepSeek V4.1 Flash Fast",
+        description: "DeepSeek",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/deepseek-v4.1-flash-ultra-fast",
+        name: "DeepSeek V4.1 Flash Ultra Fast",
+        description: "DeepSeek",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/mistral-large-4",
+        name: "Mistral Large 4",
+        description: "Mistral AI",
+        reasoning: { efforts: ["none", "high"], default: undefined },
+      },
+      {
+        id: "opencode/muse-ember-1.0",
+        name: "Muse Ember 1.0",
+        description: "Meta",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"], default: undefined },
+      },
+      {
+        id: "opencode/muse-wonder-1.0",
+        name: "Muse Wonder",
+        description: "Meta",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"], default: undefined },
+      },
+      {
+        id: "opencode/muse-spark-1.3",
+        name: "Muse Spark 1.3",
+        description: "Meta",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: undefined },
+      },
+      {
+        id: "opencode/gemini-4-neon",
+        name: "Gemini 4 Neon",
+        description: "Google",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: "high" },
+      },
+      {
+        id: "opencode/gemini-4-hydrogen",
+        name: "Gemini 4 Hydrogen",
+        description: "Google",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: "high" },
       },
       {
         id: "opencode/gemini-4-carbon",
@@ -157,16 +293,27 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "medium", "high"], default: "high" },
       },
       {
-        id: "opencode/gemini-4-argon",
-        name: "Gemini 4 Argon",
-        description: "Google",
-        reasoning: { efforts: ["low", "medium", "high"], default: "high" },
-      },
-      {
         id: "opencode/gemini-3.8-flash",
         name: "Gemini 3.8 Flash",
         description: "Google",
         reasoning: { efforts: ["low", "medium", "high"], default: "high" },
+      },
+      {
+        id: "opencode/amazon-ergo-1.0",
+        name: "Amazon Ergo 1.0",
+        description: "Amazon",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"], default: undefined },
+      },
+      {
+        id: "opencode/hy4",
+        name: "Hy4",
+        description: "Tencent Hunyuan",
+        reasoning: { efforts: ["none", "high"], default: undefined },
+      },
+      {
+        id: "opencode/nemotron-3.5-super-vl",
+        name: "Nemotron 3.5 Super VL",
+        description: "NVIDIA",
       },
       {
         id: "opencode/muse-spark-1.3-contributor-free",
@@ -187,7 +334,21 @@ export const MODEL_CATALOG = [
     category: "OpenCode Go",
     enabledByDefault: false,
     models: [
-      { id: "opencode-go/grok-4.6", name: "Grok 4.6", description: "xAI" },
+      {
+        id: "opencode-go/grok-4.7",
+        name: "Grok 4.7",
+        description: "xAI",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: undefined },
+      },
+      {
+        id: "opencode-go/gpt-6-luna",
+        name: "GPT-6 Luna",
+        description: "OpenAI",
+        reasoning: {
+          efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+          default: undefined,
+        },
+      },
       {
         id: "opencode-go/gpt-5.6-luna",
         name: "GPT 5.6 Luna",
@@ -198,10 +359,25 @@ export const MODEL_CATALOG = [
         },
       },
       {
-        id: "opencode-go/gemini-4-argon",
-        name: "Gemini 4 Argon",
-        description: "Google",
-        reasoning: { efforts: ["low", "medium", "high"], default: "high" },
+        id: "opencode-go/claude-haiku-5-5",
+        name: "Claude Haiku 5.5",
+        description: "Anthropic",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: undefined,
+        },
+      },
+      {
+        id: "opencode-go/glm-5.4",
+        name: "GLM 5.4",
+        description: "Z.ai",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode-go/glm-5.3-fast",
+        name: "GLM 5.3 Fast",
+        description: "Z.ai",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
       {
         id: "opencode-go/glm-5.3-flash",
@@ -216,13 +392,24 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
       {
+        id: "opencode-go/kimi-k3.1-pro",
+        name: "Kimi K3.1 Pro",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode-go/kimi-k3.1-pro-fast",
+        name: "Kimi K3.1 Pro Fast",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
         id: "opencode-go/kimi-k3",
         name: "Kimi K3",
         description: "Moonshot AI",
         reasoning: { efforts: ["max"], default: undefined },
       },
-      { id: "opencode-go/kimi-k2.7-code", name: "Kimi K2.7 Code", description: "Moonshot AI" },
-      { id: "opencode-go/longcat-2.0", name: "LongCat 2.0", description: "Meituan" },
+      { id: "opencode-go/longcat-2.5", name: "LongCat 2.5", description: "Meituan" },
       {
         id: "opencode-go/deepseek-v4.1-flash",
         name: "DeepSeek V4.1 Flash",
@@ -230,27 +417,49 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "high", "max"], default: "high" },
       },
       {
+        id: "opencode-go/deepseek-v4.1-flash-fast",
+        name: "DeepSeek V4.1 Flash Fast",
+        description: "DeepSeek",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
         id: "opencode-go/deepseek-v4-pro",
         name: "DeepSeek V4 Pro",
         description: "DeepSeek",
         reasoning: { efforts: ["high", "max"], default: undefined },
       },
+      { id: "opencode-go/mimo-v2.6-pro", name: "MiMo V2.6 Pro", description: "Xiaomi" },
+      { id: "opencode-go/mimo-v2.6-flash", name: "MiMo V2.6 Flash", description: "Xiaomi" },
       {
-        id: "opencode-go/deepseek-v4-flash-vision-exp",
-        name: "DeepSeek V4 Flash Vision Exp",
-        description: "DeepSeek, experimental vision",
+        id: "opencode-go/minimax-m4",
+        name: "MiniMax M4",
+        description: "MiniMax",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: undefined,
+        },
       },
-      { id: "opencode-go/mimo-v2.5", name: "MiMo V2.5", description: "Xiaomi" },
-      { id: "opencode-go/mimo-v2.5-pro", name: "MiMo V2.5 Pro", description: "Xiaomi" },
+      {
+        id: "opencode-go/minimax-m3.1-flash",
+        name: "MiniMax M3.1 Flash",
+        description: "MiniMax",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: undefined,
+        },
+      },
       { id: "opencode-go/minimax-m3", name: "MiniMax M3", description: "MiniMax" },
-      // Go's docs list minimax-m2.5 too, but opencode does not resolve
-      // opencode-go/minimax-m2.5 at the pinned version — it is reachable as
-      // opencode/minimax-m2.5 on Zen. Re-add when the harness exposes it.
       {
         id: "opencode-go/muse-spark-1.3-contributor",
         name: "Muse Spark 1.3 Contributor",
         description: "Multimodal contributor tier",
         reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: "xhigh" },
+      },
+      {
+        id: "opencode-go/qwen4-max",
+        name: "Qwen4 Max",
+        description: "Alibaba Cloud",
+        reasoning: { efforts: ["low", "high", "xhigh"], default: undefined },
       },
       {
         id: "opencode-go/qwen3.8-max",
@@ -265,17 +474,24 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "medium", "xhigh"], default: undefined },
       },
       {
-        id: "opencode-go/hy4-preview",
-        name: "Hy4 Preview",
+        id: "opencode-go/qwen3.7-plus",
+        name: "Qwen3.7 Plus",
+        description: "Alibaba Cloud",
+        reasoning: { efforts: ["high", "max"], default: undefined },
+      },
+      {
+        id: "opencode-go/hy4",
+        name: "Hy4",
         description: "Tencent Hunyuan",
         reasoning: { efforts: ["none", "high"], default: undefined },
       },
       {
-        id: "opencode-go/hy3",
-        name: "Hy3",
+        id: "opencode-go/hy4-flash",
+        name: "Hy4 Flash",
         description: "Tencent Hunyuan",
-        reasoning: { efforts: ["none", "low", "high"], default: undefined },
+        reasoning: { efforts: ["none", "high"], default: undefined },
       },
+      { id: "opencode-go/step-5", name: "Step 5", description: "StepFun" },
     ],
   },
   {
@@ -309,12 +525,6 @@ export const MODEL_CATALOG = [
         name: "Kimi K3.1 Pro Highspeed",
         description: "Kimi Coding Plan",
       },
-      { id: "kimi-code-plan-global/k3", name: "Kimi K3", description: "Kimi Coding Plan" },
-      {
-        id: "kimi-code-plan-global/k3-256k",
-        name: "Kimi K3 256K",
-        description: "Kimi Coding Plan",
-      },
       {
         id: "kimi-code-plan-global/kimi-for-coding",
         name: "Kimi for Coding",
@@ -343,13 +553,14 @@ export const MODEL_CATALOG = [
         description: "Z.AI Coding Plan",
         reasoning: { efforts: ["low", "high", "max"], default: "high" },
       },
+      { id: "zai-coding-plan/glm-5.4", name: "GLM 5.4", description: "Z.AI Coding Plan" },
     ],
   },
   {
     category: "DeepSeek",
     enabledByDefault: false,
     models: [
-      { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", description: "Fast model" },
+      { id: "deepseek/deepseek-flash", name: "DeepSeek V4.1 Flash", description: "Fast model" },
       { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", description: "Most capable" },
     ],
   },
@@ -384,6 +595,133 @@ export const MODEL_CATALOG = [
       { id: "ollama-cloud/minimax-m2.7", name: "MiniMax M2.7", description: "MiniMax" },
     ],
   },
+  {
+    category: "Google Vertex AI",
+    enabledByDefault: false,
+    models: [
+      // Claude on Vertex: ids carry the "@" version suffix Vertex requires.
+      {
+        id: "google-vertex/claude-haiku-5-5@default",
+        name: "Claude Haiku 5.5",
+        description: "Fast and efficient, on Google Vertex AI",
+        reasoning: {
+          efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/claude-sonnet-5-5@default",
+        name: "Claude Sonnet 5.5",
+        description: "Balanced and intelligent, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/claude-opus-5-5@default",
+        name: "Claude Opus 5.5",
+        description: "Long-running agentic coding, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/claude-fable-5-1@default",
+        name: "Claude Fable 5.1",
+        description: "Demanding reasoning and long-horizon agentic work, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/claude-fable-5-2@default",
+        name: "Claude Fable 5.2",
+        description: "Most capable Claude, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/gemini-4-carbon",
+        name: "Gemini 4 Carbon",
+        description: "Most capable Gemini, on Google Vertex AI",
+        reasoning: { efforts: ["low", "medium", "high"], default: "high" },
+      },
+      {
+        id: "google-vertex/gemini-4-neon",
+        name: "Gemini 4 Neon",
+        description: "Balanced Gemini, on Google Vertex AI",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: "high" },
+      },
+      {
+        id: "google-vertex/gemini-4-hydrogen",
+        name: "Gemini 4 Hydrogen",
+        description: "Cheapest Gemini, on Google Vertex AI",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: "medium" },
+      },
+      {
+        id: "google-vertex/gemini-3.8-flash",
+        name: "Gemini 3.8 Flash",
+        description: "Previous-generation fast Gemini, on Google Vertex AI",
+        reasoning: { efforts: ["low", "medium", "high"], default: "high" },
+      },
+    ],
+  },
+  {
+    category: "Amazon Bedrock",
+    enabledByDefault: false,
+    models: [
+      // Ergo always reasons, so it has no "none" effort. Ids carry the ":" version suffix Bedrock
+      // uses; Nova Pro and Nova Micro have no global inference profile, so they use in-region ids.
+      {
+        id: "amazon-bedrock/global.amazon.ergo-1.0",
+        name: "Amazon Ergo 1.0",
+        description: "Amazon's reasoning model, on Amazon Bedrock",
+        reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"], default: "high" },
+      },
+      {
+        id: "amazon-bedrock/global.amazon.nova-2-lite-v1:0",
+        name: "Amazon Nova 2 Lite",
+        description: "Fast and affordable, on Amazon Bedrock",
+        reasoning: { efforts: ["none", "low", "medium", "high"], default: "medium" },
+      },
+      {
+        id: "amazon-bedrock/amazon.nova-pro-v1:0",
+        name: "Amazon Nova Pro",
+        description: "Balanced multimodal model, on Amazon Bedrock",
+      },
+      {
+        id: "amazon-bedrock/amazon.nova-micro-v1:0",
+        name: "Amazon Nova Micro",
+        description: "Lowest latency and cost, on Amazon Bedrock",
+      },
+    ],
+  },
+  {
+    category: "Test",
+    enabledByDefault: false,
+    hidden: true,
+    models: [
+      { id: "noop/default", name: "Noop", description: "Test model" },
+      {
+        id: "noop/reasoning",
+        name: "Noop Reasoning",
+        description: "Test model with reasoning efforts",
+        reasoning: { efforts: ["low", "high"], default: "low" },
+      },
+      {
+        id: "noop/codex",
+        name: "Noop Codex",
+        description: "Test model eligible for Codex",
+        codex: {},
+        reasoning: { efforts: ["low", "high"], default: "low" },
+      },
+    ],
+  },
 ] as const satisfies readonly ModelCatalogGroup[];
 
 export type ValidModel = (typeof MODEL_CATALOG)[number]["models"][number]["id"];
@@ -392,6 +730,20 @@ type CatalogModel = (typeof MODEL_CATALOG)[number]["models"][number];
 const MODEL_DEFINITIONS: readonly CatalogModel[] = MODEL_CATALOG.flatMap((group) => [
   ...group.models,
 ]);
+
+/** Provider of every catalog model, derived from the ID prefix. */
+const MODEL_PROVIDER_BY_ID = new Map<string, ModelProviderId>(
+  MODEL_DEFINITIONS.map((model) => {
+    const provider = getProviderForModelId(model.id);
+    if (!provider) throw new Error(`Model ${model.id} has no matching model provider`);
+    return [model.id, provider.id];
+  })
+);
+
+/** Catalog provider for a canonical model ID, or undefined if the model is not in the catalog. */
+export function getModelProviderId(modelId: string): ModelProviderId | undefined {
+  return MODEL_PROVIDER_BY_ID.get(normalizeModelId(modelId));
+}
 
 /** Valid model names supported by the system, in UI display order. */
 export const VALID_MODELS: ValidModel[] = MODEL_DEFINITIONS.map((model) => model.id);
@@ -422,6 +774,8 @@ export const MODEL_REASONING_CONFIG: Partial<Record<ValidModel, ModelReasoningCo
 
 export interface ModelDisplayInfo {
   id: ValidModel;
+  /** Optional so hand-built fixtures stay valid; always set on catalog-derived options. */
+  provider?: ModelProviderId;
   name: string;
   description: string;
 }
@@ -432,14 +786,46 @@ export interface ModelCategory {
 }
 
 /**
- * Model options grouped by provider, for use in UI dropdowns.
+ * Whether the hidden noop test provider is enabled. A pure function of the env
+ * it is given: shared runs in Workers, Next.js and Node, so nothing here reads
+ * process.env at module load. Callers pass their own env (Worker bindings,
+ * process.env). Enabled by ENABLE_NOOP_PROVIDER=true or NODE_ENV=test.
  */
-export const MODEL_OPTIONS: ModelCategory[] = [
-  ...MODEL_CATALOG.map((group) => ({
+export function isNoopProviderEnabled(env?: {
+  ENABLE_NOOP_PROVIDER?: string;
+  NODE_ENV?: string;
+}): boolean {
+  return env?.ENABLE_NOOP_PROVIDER === "true" || env?.NODE_ENV === "test";
+}
+
+/**
+ * Model options grouped by provider for UI dropdowns. Hidden groups (the noop
+ * test provider) are omitted unless `includeHidden` is set; pass
+ * `isNoopProviderEnabled(env)` for it.
+ */
+export function getModelOptions(options: { includeHidden?: boolean } = {}): ModelCategory[] {
+  return MODEL_CATALOG.filter(
+    (group) => options.includeHidden || !("hidden" in group && group.hidden)
+  ).map((group) => ({
     category: group.category,
-    models: group.models.map(({ id, name, description }) => ({ id, name, description })),
-  })),
-];
+    models: group.models.map(({ id, name, description }) => ({
+      id,
+      name,
+      description,
+      provider: MODEL_PROVIDER_BY_ID.get(id) as ModelProviderId,
+    })),
+  }));
+}
+
+/** Model options grouped by provider, excluding hidden test groups. */
+export const MODEL_OPTIONS: ModelCategory[] = getModelOptions();
+
+/** Noop test models, for tests that should not depend on real model IDs. */
+export const TEST_MODELS = {
+  default: "noop/default",
+  reasoning: "noop/reasoning",
+  codex: "noop/codex",
+} as const satisfies Record<string, ValidModel>;
 
 const MODEL_DISPLAY_NAMES = new Map<string, string>(
   MODEL_CATALOG.flatMap((group) => group.models.map((model) => [model.id, model.name]))
@@ -483,7 +869,7 @@ export function normalizeModelId(modelId: string): string {
 
 /**
  * Check if a model name is valid.
- * Accepts both prefixed ("anthropic/claude-haiku-4-5") and bare ("claude-haiku-4-5") formats.
+ * Accepts both prefixed ("anthropic/claude-haiku-5-5") and bare ("claude-haiku-5-5") formats.
  */
 export function isValidModel(model: string): model is ValidModel {
   return VALID_MODELS.includes(normalizeModelId(model) as ValidModel);
@@ -614,8 +1000,8 @@ export function isValidReasoningEffort(model: string, effort: string): boolean {
  * Normalizes bare Claude model names first, then splits on "/".
  *
  * @example
- * extractProviderAndModel("anthropic/claude-haiku-4-5") // { provider: "anthropic", model: "claude-haiku-4-5" }
- * extractProviderAndModel("claude-haiku-4-5") // { provider: "anthropic", model: "claude-haiku-4-5" }
+ * extractProviderAndModel("anthropic/claude-haiku-5-5") // { provider: "anthropic", model: "claude-haiku-5-5" }
+ * extractProviderAndModel("claude-haiku-5-5") // { provider: "anthropic", model: "claude-haiku-5-5" }
  * extractProviderAndModel("openai/gpt-6.2-sol") // { provider: "openai", model: "gpt-6.2-sol" }
  */
 export function extractProviderAndModel(modelId: string): { provider: string; model: string } {
@@ -638,10 +1024,8 @@ export function getSubscriptionProviderForModel(modelId: string): SubscriptionPr
     throw new Error(`Invalid canonical model ID: ${modelId}`);
   }
 
-  const provider = modelId.slice(0, modelId.indexOf("/"));
-  return SUBSCRIPTION_PROVIDER_IDS.includes(provider as SubscriptionProviderId)
-    ? (provider as SubscriptionProviderId)
-    : null;
+  const provider = getProviderForModelId(modelId);
+  return provider && "subscription" in provider ? (provider.id as SubscriptionProviderId) : null;
 }
 
 /**

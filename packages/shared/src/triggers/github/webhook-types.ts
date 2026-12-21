@@ -1,11 +1,14 @@
 import { z } from "zod";
 
-import type { WebhookEventMap } from "@octokit/webhooks-types";
+import type { EmitterWebhookEventName } from "@octokit/webhooks";
 import type { ConditionType } from "../types";
 
-type GitHubWebhookEvent = Extract<keyof WebhookEventMap, string>;
+type GitHubWebhookEventAction = Extract<EmitterWebhookEventName, `${string}.${string}`>;
 
 export const DEFAULT_GITHUB_CONCLUSION = "success" as const;
+
+/** Longest comment body carried on an event for `text_match`; longer comments are truncated. */
+export const GITHUB_COMMENT_TEXT_MAX_LENGTH = 8 * 1024;
 
 const SHARED_GITHUB_CONCLUSIONS = [
   DEFAULT_GITHUB_CONCLUSION,
@@ -33,14 +36,17 @@ export function getGitHubConclusionOptions(eventType?: string): readonly string[
   return NO_GITHUB_CONCLUSIONS;
 }
 
-type GitHubEventCatalogEntry<E extends GitHubWebhookEvent = GitHubWebhookEvent> = {
-  event: E;
-  action: Extract<WebhookEventMap[E], { action: string }>["action"];
-  displayName: string;
-  description: string;
-  shortLabel: string;
-  supportedConditions: readonly ConditionType[];
-};
+type GitHubEventCatalogEntry<Pair extends GitHubWebhookEventAction = GitHubWebhookEventAction> =
+  Pair extends `${infer Event}.${infer Action}`
+    ? {
+        event: Event;
+        action: Action;
+        displayName: string;
+        description: string;
+        shortLabel: string;
+        supportedConditions: readonly ConditionType[];
+      }
+    : never;
 
 export const GITHUB_WEBHOOK_EVENT_CATALOG = [
   {
@@ -81,7 +87,7 @@ export const GITHUB_WEBHOOK_EVENT_CATALOG = [
     displayName: "Issue Comment",
     description: "A comment was added to an issue or PR",
     shortLabel: "comment created",
-    supportedConditions: ["actor"],
+    supportedConditions: ["actor", "text_match", "comment_target"],
   },
   {
     event: "pull_request_review_comment",
@@ -89,7 +95,7 @@ export const GITHUB_WEBHOOK_EVENT_CATALOG = [
     displayName: "Review Comment",
     description: "A review comment was added to a pull request",
     shortLabel: "review comment created",
-    supportedConditions: ["branch", "target_branch", "actor"],
+    supportedConditions: ["branch", "target_branch", "actor", "text_match"],
   },
   {
     event: "check_suite",
@@ -126,6 +132,21 @@ export const GITHUB_WEBHOOK_EVENT_CATALOG = [
 ] as const satisfies readonly GitHubEventCatalogEntry[];
 
 const NO_GITHUB_EVENT_CONDITIONS: readonly ConditionType[] = [];
+
+/**
+ * GitHub events whose head commit an automation can report a commit status on: pull
+ * request events that point at the PR's current head. PR Closed is left out, since a
+ * status posted after close gates nothing.
+ */
+export const GITHUB_COMMIT_STATUS_EVENT_TYPES: readonly string[] = [
+  "pull_request.opened",
+  "pull_request.synchronize",
+  "pull_request.ready_for_review",
+];
+
+export function githubEventSupportsCommitStatus(eventType: string | null | undefined): boolean {
+  return eventType != null && GITHUB_COMMIT_STATUS_EVENT_TYPES.includes(eventType);
+}
 
 export function getGitHubEventConditionTypes(eventType: string): readonly ConditionType[] {
   const entry = GITHUB_WEBHOOK_EVENT_CATALOG.find(
@@ -224,6 +245,7 @@ const issueObjectSchema = z.object({
   title: z.string().optional(),
   body: z.string().nullable().optional(),
   user: userSchema.optional(),
+  html_url: z.string().optional(),
   pull_request: z.unknown().optional(),
   labels: labelArraySchema.optional(),
 });

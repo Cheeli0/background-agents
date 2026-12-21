@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import * as matchers from "@testing-library/jest-dom/matchers";
-import type { TriggerCondition } from "@open-inspect/shared/triggers";
+import { buildGitHubCommandCondition, type TriggerCondition } from "@open-inspect/shared/triggers";
 import { ConditionSummary } from "./condition-summary";
 
 type ChannelListing = { id: string; name: string; isPrivate: boolean; isMember: boolean };
@@ -20,8 +20,11 @@ beforeEach(() => {
   slackChannelsMock = { channels: [], loading: false };
 });
 
-function renderSummary(conditions: TriggerCondition[]) {
-  render(<ConditionSummary conditions={conditions} />);
+function renderSummary(
+  conditions: TriggerCondition[],
+  eventType: string | null = "issue_comment.created"
+) {
+  render(<ConditionSummary conditions={conditions} eventType={eventType} />);
 }
 
 describe("ConditionSummary", () => {
@@ -50,6 +53,27 @@ describe("ConditionSummary", () => {
     ]);
 
     expect(screen.getByText(/rollback \(i\)/)).toBeInTheDocument();
+  });
+
+  it("renders a GitHub command condition as its command", () => {
+    renderSummary([buildGitHubCommandCondition("/custom-review")]);
+
+    expect(screen.getByText("command: /custom-review")).toBeInTheDocument();
+  });
+
+  it("shows the regex of a command-shaped filter on a different event", () => {
+    renderSummary(
+      [buildGitHubCommandCondition("/custom-review")],
+      "pull_request_review_comment.created"
+    );
+
+    expect(screen.queryByText("command: /custom-review")).not.toBeInTheDocument();
+  });
+
+  it("renders a comment target readably", () => {
+    renderSummary([{ type: "comment_target", operator: "eq", value: "pull_request" }]);
+
+    expect(screen.getByText("comment_target: eq pull requests")).toBeInTheDocument();
   });
 
   it("renders jsonpath filters readably instead of [object Object]", () => {

@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import { AutomationStore, type AutomationRow } from "../../src/db/automation-store";
@@ -20,7 +21,7 @@ function makeSlackAutomation(overrides?: Partial<AutomationRow>): AutomationRow 
     schedule_once_at: null,
     schedule_tz: "UTC",
     harness: "opencode",
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoning_effort: null,
     enabled: 1,
     next_run_at: null,
@@ -44,6 +45,7 @@ function createBody(overrides: Record<string, unknown>) {
     repoOwner: "acme",
     repoName: "web-app",
     triggerType: "slack_event",
+    model: TEST_MODELS.default,
     ...overrides,
   };
 }
@@ -103,6 +105,7 @@ describe("POST /automations — slack_event validation (integration)", () => {
           name: "Team Slack triage",
           instructions: "Investigate the report",
           triggerType: "slack_event",
+          model: TEST_MODELS.default,
           teamId: TEAM,
           triggerConfig: {
             conditions: [{ type: "slack_channel", operator: "any_of", value: ["C1"] }],

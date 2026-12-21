@@ -1,5 +1,4 @@
-import { NextResponse } from "next/server";
-import { PRIVATE_NO_STORE_HEADERS } from "@/lib/control-plane-json-proxy";
+import { enforceSameOriginFetchMetadata } from "@/lib/bff-request-guard";
 import { settingsProxy } from "@/lib/settings-proxy";
 
 const proxy = settingsProxy(
@@ -10,15 +9,9 @@ const proxy = settingsProxy(
 export const GET = proxy.GET;
 
 export const PUT: typeof proxy.PUT = (request, context) => {
-  // The policy can switch off every token in the workspace, so it changes only from this app's
-  // own pages: positive browser Fetch Metadata evidence, as the sign-in allowlist requires.
-  if (request.headers.get("sec-fetch-site") !== "same-origin") {
-    return Promise.resolve(
-      NextResponse.json(
-        { error: "Same-origin Fetch Metadata is required" },
-        { status: 403, headers: PRIVATE_NO_STORE_HEADERS }
-      )
-    );
-  }
+  // The policy can switch off every token in the workspace, so keep a route-level
+  // defense-in-depth Fetch Metadata check alongside middleware.
+  const rejection = enforceSameOriginFetchMetadata(request);
+  if (rejection) return Promise.resolve(rejection);
   return proxy.PUT(request, context);
 };

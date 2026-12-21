@@ -10,6 +10,9 @@ import { McpOAuthService } from "../mcp/oauth";
 import { McpError, mcpErrorResponse } from "../mcp/errors";
 import { parseBody } from "./body";
 import { requireRepoSecretsEncryptionKey, requireTokenEncryptionKey } from "../env-validation";
+import { createLogger } from "../logger";
+
+const log = createLogger("mcp:connections");
 
 const self = admit({
   ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
@@ -62,9 +65,24 @@ async function connect(
   try {
     const { registry, oauth } = services(ctx, env);
     const server = await registry.get(params.serverId);
-    if (!server || !ctx.authentication?.credentialId) throw new McpError("mcp_denied");
+    if (!server || !ctx.authentication?.credentialId) {
+      log.warn("MCP connection refused", {
+        event: "mcp_connect.refused",
+        server_id: params.serverId,
+        reason: !server ? "server_not_found" : "no_browser_session_credential",
+      });
+      throw new McpError("mcp_denied");
+    }
     const callback = new URL("/api/mcp-connections/oauth/callback", env.WEB_APP_URL);
-    if (callback.protocol !== "https:") throw new McpError("mcp_unsupported");
+    if (callback.protocol !== "https:") {
+      log.warn("MCP connection refused", {
+        event: "mcp_connect.refused",
+        server_id: params.serverId,
+        reason: "web_app_url_not_https",
+        callback_protocol: callback.protocol,
+      });
+      throw new McpError("mcp_unsupported");
+    }
     return Response.json({
       authorizationUrl: await oauth.start(
         ctx.principal.userId,
@@ -74,7 +92,7 @@ async function connect(
       ),
     });
   } catch (error) {
-    return mcpErrorResponse(error);
+    return mcpErrorResponse(error, params.serverId);
   }
 }
 async function callback(request: Request, env: Env, _params: object, ctx: UserRouteContext) {
@@ -110,7 +128,7 @@ async function disconnect(
     await services(ctx, env).store.disconnect(ctx.principal.userId, params.serverId);
     return Response.json({ ok: true });
   } catch (error) {
-    return mcpErrorResponse(error);
+    return mcpErrorResponse(error, params.serverId);
   }
 }
 export const mcpConnectionRoutes = new Hono<ControlPlaneHonoEnv>();

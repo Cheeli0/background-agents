@@ -145,7 +145,6 @@ ownership, bots, and member suspension.
 | [slack-bot](packages/slack-bot)             | Slack integration (sessions from messages)  |
 | [github-bot](packages/github-bot)           | GitHub integration (auto-review, @mention)  |
 | [linear-bot](packages/linear-bot)           | Linear integration (issue → coding session) |
-| [mcp-server](packages/mcp-server)           | Local MCP server (personal access token)    |
 | [shared](packages/shared)                   | Shared types and utilities                  |
 
 ## Getting Started
@@ -245,9 +244,10 @@ Interact with agents from wherever your team already works:
   per-repo. See [GitHub integration](docs/integrations/GITHUB.md)
 - **Linear Bot** — Mention or assign the agent on an issue to start a coding session, post progress
   activities, and link the resulting PR. See [Linear integration](docs/integrations/LINEAR.md)
-- **MCP Server** — Let Claude Code or another MCP client read sessions and automation runs, and
-  optionally create and run automations or import skills, with a personal access token. See
-  [MCP server](packages/mcp-server/README.md)
+- **MCP Server** — The web app serves MCP at `/mcp` and forwards each request to the control plane,
+  so Claude Code or another MCP client can read sessions and automation runs, and optionally start
+  and steer sessions, create and run automations, or import skills, signing in with OAuth or with a
+  personal access token. See [MCP server](packages/docs/content/docs/integrations/mcp-server.mdx)
 - **Webhooks** — Trigger sessions from any external system via authenticated HTTP POST
 
 ### Automations
@@ -269,9 +269,10 @@ See **[docs/AUTOMATIONS.md](docs/AUTOMATIONS.md)** for setup instructions.
 
 Every session runs in an isolated sandbox backend with a full development environment:
 
-- **Pre-installed:** Node.js 24, Python 3.12, Bun, git, GitHub CLI, build-essential
+- **Pre-installed:** Node.js 24, Python 3.14, Bun, git, GitHub CLI, build-essential
 - **Browser automation:** agent-browser CLI with headless Chromium for screenshots, visual diffs,
-  and UI verification
+  and UI verification, and Chrome DevTools' CLI (`chrome-devtools`) attached to the same browser for
+  performance analysis, memory snapshots and Lighthouse
 - **Code-server:** Optional browser-based VS Code connected to the session workspace
 - **Web terminal:** ttyd-powered terminal accessible from the session UI
 - **Port tunneling:** Expose up to 10 dev server ports via encrypted tunnels. URLs are available

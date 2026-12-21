@@ -4,7 +4,6 @@ import * as shared from "./index";
 describe("package root compatibility", () => {
   it("preserves repository schema aliases", () => {
     expect(shared.automationRepositoryInputSchema).toBe(shared.repositoryInputSchema);
-    expect(shared.automationRepositoriesInputSchema).toBe(shared.repositoriesInputSchema);
     expect(shared.environmentRepositoriesInputSchema).toBe(shared.sessionRepositoriesInputSchema);
     expect(shared.MAX_AUTOMATION_REPOSITORIES).toBe(shared.MAX_TARGET_REPOSITORIES);
     expect(shared.MAX_SESSION_REPOSITORIES).toBe(shared.MAX_TARGET_REPOSITORIES);
@@ -24,7 +23,13 @@ describe("package root compatibility", () => {
   });
 
   it("exports provider account contracts from the package root", () => {
-    expect(shared.SUBSCRIPTION_PROVIDER_IDS).toEqual(["openai", "xai", "anthropic"]);
+    expect(shared.SUBSCRIPTION_PROVIDER_IDS).toEqual([
+      "openai",
+      "xai",
+      "anthropic",
+      "google-vertex",
+      "amazon-bedrock",
+    ]);
     expect(
       shared.modelProviderSelectionsSchema.safeParse({ xai: { mode: "api_key" } }).success
     ).toBe(true);

@@ -1,7 +1,20 @@
 import { env } from "cloudflare:test";
+import { connectNoopProvider } from "./connected-providers";
 
-/** Clear shared D1 state in foreign-key and grant-guard order between tests. */
+/**
+ * Clear shared D1 state in foreign-key and grant-guard order between tests, then reconnect the
+ * noop test provider (see connectNoopProvider) so `TEST_MODELS` stay selectable.
+ */
 export async function cleanD1Tables(): Promise<void> {
+  await cleanD1TablesWithoutProviders();
+  await connectNoopProvider();
+}
+
+/**
+ * `cleanD1Tables` without the connected noop provider: for tests that assert on provider
+ * connections, accounts and keys themselves, and so must start with none.
+ */
+export async function cleanD1TablesWithoutProviders(): Promise<void> {
   await env.DB.exec(`
     DELETE FROM mcp_oauth_transactions;
     DELETE FROM mcp_connections;
@@ -27,6 +40,8 @@ export async function cleanD1Tables(): Promise<void> {
     DELETE FROM session_model_provider_auth;
     DELETE FROM session_read_states;
     DELETE FROM session_pull_requests;
+    DELETE FROM session_usage_daily;
+    DELETE FROM session_failed_turns;
     DELETE FROM session_repositories;
     DELETE FROM child_admission_leases;
     DELETE FROM session_skill_revisions;
@@ -36,6 +51,7 @@ export async function cleanD1Tables(): Promise<void> {
     DELETE FROM team_channel_bindings;
     DELETE FROM team_repository_grants;
     DELETE FROM team_memberships;
+    DELETE FROM github_pr_review_sessions;
     DELETE FROM sessions;
     DELETE FROM model_provider_account_authorization_attempts;
     DELETE FROM model_provider_account_authorizations;
@@ -65,9 +81,10 @@ export async function cleanD1Tables(): Promise<void> {
     DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE is_system = 0);
     DELETE FROM roles WHERE is_system = 0;
     DELETE FROM user_identities;
+    DELETE FROM oauth_authorization_codes;
     DELETE FROM personal_access_token_permissions;
     DELETE FROM personal_access_tokens;
-    UPDATE workspace_personal_access_token_policy SET enabled = 1, max_lifetime_days = NULL, allowed_permissions_json = NULL, revision = 0, updated_at = NULL, updated_by_user_id_snapshot = NULL;
+    UPDATE workspace_personal_access_token_policy SET enabled = 1, mcp_enabled = 1, oauth_enabled = 1, max_lifetime_days = NULL, allowed_permissions_json = NULL, oauth_client_ids_json = NULL, revision = 0, updated_at = NULL, updated_by_user_id_snapshot = NULL;
     DELETE FROM users;
     DELETE FROM image_builds;
     DELETE FROM environment_secrets;

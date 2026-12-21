@@ -7,12 +7,14 @@ import {
 } from "../triggers/types";
 import {
   MAX_TARGET_REPOSITORIES,
-  repositoriesInputSchema,
+  createRepositoriesInputSchema,
   repositoryInputSchema,
 } from "./repositories";
+import type { AnalyticsDays } from "./analytics";
 import type { RepositoryInput, RepositoryRef } from "./repositories";
 import { modelProviderSelectionsSchema } from "./provider-accounts";
 import { isEnvironmentId } from "./environments";
+import { isValidSandboxTimeoutMs } from "./integrations";
 import { isCanonicalUserId } from "../user-id";
 
 /**
@@ -46,6 +48,21 @@ export type AutomationInvocationStatus = z.infer<typeof automationInvocationStat
 /** Maximum repositories an automation can fan out across per invocation. */
 export const MAX_AUTOMATION_REPOSITORIES = MAX_TARGET_REPOSITORIES;
 
+/**
+ * Maximum repositories a GitHub event automation can watch. A watch list is only a filter on
+ * incoming events — nothing fans out across it — so it is far wider than the fan-out cap. It is
+ * still bounded because saving an automation resolves and authorizes every listed repository
+ * within one request.
+ */
+export const MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES = 250;
+
+/** Most repositories a trigger type's automation may select. */
+export function getAutomationRepositoryLimit(triggerType: AutomationTriggerType): number {
+  return triggerType === "github_event"
+    ? MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES
+    : MAX_AUTOMATION_REPOSITORIES;
+}
+
 /** Maximum length of an automation's instruction prompt. */
 export const MAX_AUTOMATION_INSTRUCTIONS_LENGTH = 15_000;
 
@@ -67,26 +84,99 @@ const scheduleOnceAtSchema = z.number().int().positive().max(8_640_000_000_000_0
 const maxRetriesSchema = z.number().int().min(0).max(MAX_AUTOMATION_RETRIES);
 
 /**
+ * Shortest time budget an automation may override its runs to. Above
+ * DEFAULT_FINAL_SNAPSHOT_BUFFER_MS, so a sandbox timeout accepted here still
+ * leaves the default final-snapshot buffer room before expiry.
+ */
+export const MIN_AUTOMATION_SANDBOX_TIMEOUT_MS = 15 * 60 * 1000;
+
+/** Longest time budget an automation may override its runs to. */
+export const MAX_AUTOMATION_SANDBOX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Per-automation sandbox timeout, in milliseconds, replacing the timeout its
+ * runs would otherwise inherit from their repository, environment, or the
+ * deployment. A whole number of seconds within the automation bounds.
+ */
+export const automationSandboxTimeoutMsSchema = z
+  .number()
+  .refine(isValidSandboxTimeoutMs, "sandboxTimeoutMs must be a whole number of seconds")
+  .refine(
+    (value) =>
+      value >= MIN_AUTOMATION_SANDBOX_TIMEOUT_MS && value <= MAX_AUTOMATION_SANDBOX_TIMEOUT_MS,
+    `sandboxTimeoutMs must be between ${MIN_AUTOMATION_SANDBOX_TIMEOUT_MS} and ${MAX_AUTOMATION_SANDBOX_TIMEOUT_MS}`
+  );
+
+/**
+ * Most firings of one schedule automation that may be in flight at once. The
+ * migration's CHECK constraint holds the column to the same bound.
+ */
+export const MAX_AUTOMATION_CONCURRENT_RUNS = 10;
+
+/**
+ * Concurrency bound for an automation that does not set one. One reproduces the
+ * serialized behaviour every automation had before the field existed.
+ */
+export const DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS = 1;
+
+const maxConcurrentRunsSchema = z.number().int().min(1).max(MAX_AUTOMATION_CONCURRENT_RUNS);
+
+/** Longest commit status context an automation may post under; GitHub allows 255. */
+export const MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH = 100;
+
+/**
+ * Commit status context a PR-event automation reports under (for example `open-inspect`),
+ * so branch protection can require it. Leading and trailing whitespace is trimmed.
+ */
+export const automationCommitStatusContextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH);
+
+/**
+ * Skip reason on a run that a newer event for the same concurrency key replaced, for an
+ * automation with `cancelInProgress` set.
+ */
+export const AUTOMATION_RUN_SUPERSEDED_SKIP_REASON = "superseded";
+
+/**
  * Validate target-count rules shared by automation clients and the API.
- * Repository-scoped triggers bind to exactly one repository and no
- * environments; fan-out is schedule-only; both target kinds share one cap.
+ * Repository-scoped triggers require repositories and cannot target
+ * environments: `github_event` accepts one or more repositories (matching
+ * incoming events on any selected repository, up to the much larger
+ * MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES), while `linear_event` binds to
+ * exactly one. Multi-target fan-out across repositories and environments is
+ * schedule-only; its target kinds share one cap.
  */
 export function validateAutomationTargetCounts(
   triggerType: AutomationTriggerType,
   repositoryCount: number,
   environmentCount: number
 ): string | null {
-  if ((triggerType === "github_event" || triggerType === "linear_event") && repositoryCount === 0) {
+  if (triggerType === "github_event" && repositoryCount === 0) {
+    return "GitHub event triggers require at least one repository";
+  }
+  if (triggerType === "linear_event" && repositoryCount === 0) {
     return "Repository-scoped triggers require exactly one repository";
   }
   if ((triggerType === "github_event" || triggerType === "linear_event") && environmentCount > 0) {
     return "Repository-scoped triggers cannot target environments";
   }
-  if (repositoryCount + environmentCount > 1 && triggerType !== "schedule") {
-    return "Multi-target selections require a schedule trigger";
+  if (
+    repositoryCount + environmentCount > 1 &&
+    triggerType !== "schedule" &&
+    triggerType !== "github_event"
+  ) {
+    return environmentCount > 0
+      ? "Multi-target selections require a schedule trigger"
+      : "Multi-repository selections require a schedule or GitHub event trigger";
   }
-  if (repositoryCount + environmentCount > MAX_AUTOMATION_REPOSITORIES) {
-    return `At most ${MAX_AUTOMATION_REPOSITORIES} repositories and environments combined`;
+  const limit = getAutomationRepositoryLimit(triggerType);
+  if (repositoryCount + environmentCount > limit) {
+    return triggerType === "github_event"
+      ? `At most ${limit} repositories`
+      : `At most ${limit} repositories and environments combined`;
   }
   return null;
 }
@@ -126,7 +216,13 @@ export function toRepositoryRef(
 // list contracts above); existing automation imports keep working.
 export const automationRepositoryInputSchema = repositoryInputSchema;
 export type AutomationRepositoryInput = RepositoryInput;
-export const automationRepositoriesInputSchema = repositoriesInputSchema;
+/**
+ * Bounded by the widest per-trigger limit; `validateAutomationTargetCounts` applies the
+ * trigger's own limit once the trigger type is known.
+ */
+export const automationRepositoriesInputSchema = createRepositoriesInputSchema(
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES
+);
 
 const automationSchema = z.object({
   id: z.string(),
@@ -148,6 +244,27 @@ const automationSchema = z.object({
    * Defaulted so a web build that deploys before its control plane still parses responses.
    */
   maxRetries: z.number().default(0),
+  /**
+   * Sandbox timeout override for this automation's runs; null inherits. Defaulted so a web
+   * build that deploys before its control plane still parses responses.
+   */
+  sandboxTimeoutMs: z.number().nullable().default(null),
+  /**
+   * Schedule and manual firings allowed in flight at once, counted per invocation.
+   * Defaulted so a web build that deploys before its control plane still parses responses.
+   */
+  maxConcurrentRuns: z.number().default(DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS),
+  /**
+   * Whether a new GitHub event firing cancels the automation's run still in flight for the same
+   * concurrency key (for example the same pull request) instead of being skipped. Defaulted so a
+   * web build that deploys before its control plane still parses responses.
+   */
+  cancelInProgress: z.boolean().default(false),
+  /**
+   * Commit status context posted on the pull request's head commit for each run, or null
+   * when the automation posts none. Defaulted for control planes that predate it.
+   */
+  commitStatusContext: z.string().nullable().default(null),
   createdBy: z.string(),
   userId: z.string().refine(isCanonicalUserId, "Invalid canonical user ID").nullable(),
   ownerTeamId: z.string().nullable(),
@@ -237,7 +354,7 @@ export const createAutomationRequestSchema = z.object({
   eventType: z.string().optional(),
   triggerConfig: triggerConfigSchema.optional(),
   sentryClientSecret: sentryClientSecretSchema.optional(),
-  /** Repositories to run against (0..MAX_AUTOMATION_REPOSITORIES). */
+  /** Repositories to run against, within the trigger type's limit (getAutomationRepositoryLimit). */
   repositories: automationRepositoriesInputSchema.optional(),
   /** Environments to fan out over, one workspace session each (design §13.3). */
   environmentIds: automationEnvironmentIdsSchema.optional(),
@@ -248,6 +365,23 @@ export const createAutomationRequestSchema = z.object({
    * none.
    */
   maxRetries: maxRetriesSchema.optional(),
+  /** Sandbox timeout override for this automation's runs. Null or omission inherits. */
+  sandboxTimeoutMs: automationSandboxTimeoutMsSchema.nullable().optional(),
+  /**
+   * Schedule and manual firings allowed in flight at once; only recurring schedule triggers may
+   * set above 1. Omission means DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS.
+   */
+  maxConcurrentRuns: maxConcurrentRunsSchema.optional(),
+  /**
+   * A new event cancels the run in flight for the same concurrency key instead of being skipped.
+   * Only GitHub event triggers may set it. Omission means false.
+   */
+  cancelInProgress: z.boolean().optional(),
+  /**
+   * Commit status context to post on the PR head for each run. GitHub Event triggers on
+   * PR Opened, PR Updated or PR Ready for Review only; omission or null posts none.
+   */
+  commitStatusContext: automationCommitStatusContextSchema.nullable().optional(),
 });
 export type CreateAutomationRequest = z.input<typeof createAutomationRequestSchema>;
 
@@ -270,6 +404,20 @@ export const updateAutomationRequestSchema = z.object({
   providerSelections: modelProviderSelectionsSchema.optional(),
   /** Launch retries for scheduled runs; only schedule triggers may set above 0. */
   maxRetries: maxRetriesSchema.optional(),
+  /** Sandbox timeout override; null clears it back to inheriting, omission keeps it. */
+  sandboxTimeoutMs: automationSandboxTimeoutMsSchema.nullable().optional(),
+  /**
+   * Schedule and manual firings allowed in flight at once; only recurring schedule triggers may
+   * set above 1. Lowering it never interrupts firings already in flight.
+   */
+  maxConcurrentRuns: maxConcurrentRunsSchema.optional(),
+  /**
+   * A new event cancels the run in flight for the same concurrency key instead of being skipped.
+   * Only GitHub event triggers may set it; turning it on never cancels a run by itself.
+   */
+  cancelInProgress: z.boolean().optional(),
+  /** Commit status context for PR-event runs; null stops posting, omission keeps it. */
+  commitStatusContext: automationCommitStatusContextSchema.nullable().optional(),
 });
 export type UpdateAutomationRequest = z.input<typeof updateAutomationRequestSchema>;
 
@@ -293,6 +441,11 @@ export interface AutomationRun {
   createdAt: number;
   sessionTitle: string | null;
   artifactSummary: string | null;
+  /**
+   * What the run's session and the sub-sessions the viewer may read have cost so far, in USD.
+   * Null without a readable session.
+   */
+  sessionCost: number | null;
   /**
    * Repository snapshot taken at firing time — history never depends on the
    * live selection. Null for repo-less runs and legacy session-less rows.
@@ -346,6 +499,32 @@ export interface ListAutomationInvocationsResponse {
   invocations: AutomationInvocation[];
   /** Counts invocations (each firing is one row regardless of fan-out width). */
   total: number;
+}
+
+/** Days `GET /automations/:id/stats` covers, counting back from now. */
+export const AUTOMATION_STATS_DAYS: AnalyticsDays = 30;
+
+/** Spend booked on one UTC day, split by the outcome of the run it belongs to. */
+export interface AutomationStatsDay {
+  /** `YYYY-MM-DD`, UTC. */
+  date: string;
+  completedCost: number;
+  failedCost: number;
+}
+
+/** `GET /automations/:id/stats` response: the automation's last {@link AUTOMATION_STATS_DAYS} days. */
+export interface AutomationStatsResponse {
+  window: { startAt: number; endAt: number };
+  /** Runs started in the window; skipped runs are counted separately. */
+  runs: number;
+  /** Runs that failed or were denied authorization. */
+  failedRuns: number;
+  /** Runs and firings skipped without doing work. */
+  skippedRuns: number;
+  /** Pull requests from the automation's sessions merged in the window. */
+  mergedPullRequests: number;
+  /** Days with spend, oldest first; days without spend are omitted. */
+  daily: AutomationStatsDay[];
 }
 
 /** `POST /webhooks/automation/:id` response. */

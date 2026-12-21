@@ -9,9 +9,21 @@
  * container's real routing, admission, persistence, and both WebSocket roles
  * without reaching into its database.
  *
- * Reads CONTROL_PLANE_URL, FAKE_MODAL_URL, SERVICE_AUTH_SECRET_SLACK_BOT.
+ * Before the session, an Owner connects the noop provider through the same
+ * route the web app's Model Providers settings use: sessions refuse a model
+ * whose provider is not connected.
+ *
+ * The Owner also stores a generated Google Vertex service account (a locally
+ * generated RSA key, never a real credential; the save-time check is offline, so
+ * no Google call is made) and configures then removes a keyless Vertex account.
+ * It does the same for Amazon Bedrock with a fake API key (no AWS call is made).
+ *
+ * Reads CONTROL_PLANE_URL, FAKE_MODAL_URL, SERVICE_AUTH_SECRET_SLACK_BOT,
+ * SERVICE_AUTH_SECRET_WEB, and SMOKE_OWNER_COOKIE (the Owner's login, from
+ * `seed-owner-session.ts`).
  */
 
+import { generateKeyPairSync } from "node:crypto";
 import { buildServiceAuthHeaders } from "@open-inspect/shared/service-auth";
 import { WebSocket } from "ws";
 
@@ -19,6 +31,8 @@ const CONTROL_PLANE_URL = process.env.CONTROL_PLANE_URL ?? "http://localhost:878
 const FAKE_MODAL_URL = process.env.FAKE_MODAL_URL ?? "http://localhost:9900";
 const SERVICE = "slack-bot";
 const SERVICE_SECRET = process.env.SERVICE_AUTH_SECRET_SLACK_BOT ?? "";
+const WEB_SERVICE_SECRET = process.env.SERVICE_AUTH_SECRET_WEB ?? "";
+const OWNER_COOKIE = process.env.SMOKE_OWNER_COOKIE ?? "";
 /** The bridge's canned answer; the stand-in host sends exactly this. */
 const BRIDGE_REPLY = process.env.BRIDGE_REPLY ?? "Acknowledged by the smoke bridge.";
 
@@ -90,12 +104,236 @@ async function health() {
   pass(`healthz: ${body.migrations_applied} migrations, cron and alarm clock running`);
 }
 
+/**
+ * Connect the noop provider as the Owner: a browser login forwarded by the web
+ * service, which is the only caller provider administration accepts. The key
+ * is arbitrary; noop's validator accepts any non-empty value and the stand-in
+ * sandbox calls no provider.
+ */
+async function connectNoopProvider() {
+  const path = "/model-providers/noop/api-keys";
+  const url = `${CONTROL_PLANE_URL}${path}`;
+  const body = JSON.stringify({ fields: { NOOP_API_KEY: "compose-smoke-noop-key" } });
+  const authHeaders = await buildServiceAuthHeaders({
+    service: "web",
+    secret: WEB_SERVICE_SECRET,
+    method: "POST",
+    url,
+    body,
+  });
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { ...authHeaders, "Content-Type": "application/json", Cookie: OWNER_COOKIE },
+    body,
+  });
+  const result = await response.json().catch(() => null);
+  if (response.status !== 201) fail(`connecting noop returned ${response.status}`, result);
+  if (!result?.keyId) fail("connecting noop returned no keyId", result);
+  pass(`noop provider connected by the Owner: key ${result.keyId}`);
+}
+
+/** An Owner request: a browser login forwarded by the web service. */
+async function ownerFetch(path, { method = "GET", body } = {}) {
+  const url = `${CONTROL_PLANE_URL}${path}`;
+  const serialized = body === undefined ? undefined : JSON.stringify(body);
+  const authHeaders = await buildServiceAuthHeaders({
+    service: "web",
+    secret: WEB_SERVICE_SECRET,
+    method,
+    url,
+    body: serialized,
+  });
+  const response = await fetch(url, {
+    method,
+    headers: {
+      ...authHeaders,
+      Cookie: OWNER_COOKIE,
+      ...(serialized === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: serialized,
+  });
+  const text = await response.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = text;
+  }
+  return { status: response.status, body: parsed };
+}
+
+async function vertexStatus() {
+  const { status, body } = await ownerFetch("/model-providers");
+  if (status !== 200) fail(`GET /model-providers returned ${status}`, body);
+  const vertex = body?.providers?.find((provider) => provider.id === "google-vertex");
+  if (!vertex) fail("google-vertex is missing from the provider status", body);
+  return vertex;
+}
+
+/** A service account key file with a throwaway RSA key: well-formed, authorizes nothing. */
+function fakeServiceAccountJson() {
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  return JSON.stringify({
+    type: "service_account",
+    project_id: "compose-smoke-project",
+    private_key_id: "0123456789abcdef0123456789abcdef01234567",
+    private_key: privateKey,
+    client_email: "compose-smoke@compose-smoke-project.iam.gserviceaccount.com",
+  });
+}
+
+/**
+ * Store a Vertex service account and read the status back. Only the offline
+ * structural check runs on save; the provider check is a separate verify route
+ * the smoke never calls, so nothing here reaches Google.
+ */
+async function connectVertexServiceAccount() {
+  const { status, body } = await ownerFetch("/model-providers/google-vertex/api-keys", {
+    method: "POST",
+    body: {
+      fields: {
+        serviceAccountJson: fakeServiceAccountJson(),
+        project: "compose-smoke-project",
+        location: "global",
+        labels: { team: "compose-smoke" },
+      },
+    },
+  });
+  if (status !== 201) fail(`storing the Vertex service account returned ${status}`, body);
+  if (!body?.keyId) fail("storing the Vertex service account returned no keyId", body);
+  const vertex = await vertexStatus();
+  if (!vertex.apiKey?.configured) fail("Vertex does not show a configured service account", vertex);
+  if (JSON.stringify(vertex).includes("PRIVATE KEY")) fail("the status leaks the private key");
+  const storedKey = vertex.apiKey.keys?.find((key) => key.id === body.keyId);
+  if (storedKey?.displayName !== "compose-smoke@compose-smoke-project") {
+    fail("the Vertex service account is not named from its email", storedKey);
+  }
+  const keyStatus = storedKey.fields?.serviceAccountJson;
+  if (keyStatus?.keyId !== "0123456789abcdef0123456789abcdef01234567" || "last4" in keyStatus) {
+    fail("the Vertex service account is not identified by its private_key_id", keyStatus);
+  }
+  pass(`Vertex service account stored and configured: key ${body.keyId}`);
+
+  // A key that is not a service account is refused at save time, offline.
+  const refused = await ownerFetch("/model-providers/google-vertex/api-keys", {
+    method: "POST",
+    body: {
+      fields: {
+        serviceAccountJson: JSON.stringify({ type: "external_account" }),
+        project: "compose-smoke-project",
+      },
+    },
+  });
+  if (refused.status !== 400) fail(`an external account returned ${refused.status}`, refused.body);
+  pass("a non-service-account key is refused at save time");
+}
+
+/** Configure the keyless Vertex account, see it in the status, then remove it. */
+async function exerciseKeylessVertex() {
+  const created = await ownerFetch("/model-provider-accounts", {
+    method: "POST",
+    body: {
+      provider: "google-vertex",
+      displayName: "Compose smoke keyless",
+      fields: { project: "compose-smoke-project", location: "global" },
+    },
+  });
+  if (created.status !== 201)
+    fail(`configuring keyless Vertex returned ${created.status}`, created.body);
+  const accountId = created.body?.account?.id;
+  if (!accountId) fail("configuring keyless Vertex returned no account id", created.body);
+  if (created.body.account.config?.project !== "compose-smoke-project") {
+    fail("the keyless account does not echo its project", created.body);
+  }
+  const connected = await vertexStatus();
+  if (!connected.subscription?.connected)
+    fail("keyless Vertex is not shown as connected", connected);
+  pass(`keyless Vertex configured: account ${accountId}`);
+
+  const removed = await ownerFetch(`/model-provider-accounts/${accountId}`, { method: "DELETE" });
+  if (removed.status !== 204)
+    fail(`removing keyless Vertex returned ${removed.status}`, removed.body);
+  const after = await vertexStatus();
+  if (after.subscription?.connected) fail("keyless Vertex is still connected after removal", after);
+  if (!after.apiKey?.configured) fail("removing keyless Vertex dropped the service account", after);
+  pass("keyless Vertex removed; the service account is untouched");
+}
+
+async function bedrockStatus() {
+  const { status, body } = await ownerFetch("/model-providers");
+  if (status !== 200) fail(`GET /model-providers returned ${status}`, body);
+  const bedrock = body?.providers?.find((provider) => provider.id === "amazon-bedrock");
+  if (!bedrock) fail("amazon-bedrock is missing from the provider status", body);
+  return bedrock;
+}
+
+/**
+ * Store a fake Bedrock API key and read the status back. Only the offline
+ * structural check runs on save; verify is a separate route the smoke never
+ * calls, so nothing here reaches AWS.
+ */
+async function connectBedrockApiKey() {
+  const fakeKey = "ABSKcomposesmokenotarealkey";
+  const { status, body } = await ownerFetch("/model-providers/amazon-bedrock/api-keys", {
+    method: "POST",
+    body: { fields: { apiKey: fakeKey, region: "us-east-1" } },
+  });
+  if (status !== 201) fail(`storing the Bedrock API key returned ${status}`, body);
+  if (!body?.keyId) fail("storing the Bedrock API key returned no keyId", body);
+  const bedrock = await bedrockStatus();
+  if (!bedrock.apiKey?.configured) fail("Bedrock does not show a configured API key", bedrock);
+  if (JSON.stringify(bedrock).includes(fakeKey)) fail("the status leaks the Bedrock API key");
+  pass(`Bedrock API key stored and configured: key ${body.keyId}`);
+}
+
+/** Configure the keyless Bedrock account, see it in the status, then remove it. */
+async function exerciseKeylessBedrock() {
+  const created = await ownerFetch("/model-provider-accounts", {
+    method: "POST",
+    body: {
+      provider: "amazon-bedrock",
+      displayName: "Compose smoke keyless",
+      fields: { region: "us-east-1" },
+    },
+  });
+  if (created.status !== 201)
+    fail(`configuring keyless Bedrock returned ${created.status}`, created.body);
+  const accountId = created.body?.account?.id;
+  if (!accountId) fail("configuring keyless Bedrock returned no account id", created.body);
+  if (created.body.account.config?.region !== "us-east-1") {
+    fail("the keyless account does not echo its region", created.body);
+  }
+  const connected = await bedrockStatus();
+  if (!connected.subscription?.connected)
+    fail("keyless Bedrock is not shown as connected", connected);
+  pass(`keyless Bedrock configured: account ${accountId}`);
+
+  const removed = await ownerFetch(`/model-provider-accounts/${accountId}`, { method: "DELETE" });
+  if (removed.status !== 204)
+    fail(`removing keyless Bedrock returned ${removed.status}`, removed.body);
+  const after = await bedrockStatus();
+  if (after.subscription?.connected)
+    fail("keyless Bedrock is still connected after removal", after);
+  if (!after.apiKey?.configured) fail("removing keyless Bedrock dropped the API key", after);
+  pass("keyless Bedrock removed; the API key is untouched");
+}
+
 async function createSession() {
   // No repository target: the session needs no SCM call, which keeps the smoke
   // off the network. Repository resolution has its own coverage.
   const { status, body } = await signedFetch("/sessions", {
     method: "POST",
-    body: { name: "compose smoke", actorEmail: ACTOR_EMAIL, actorDisplayName: "Compose Smoke" },
+    body: {
+      name: "compose smoke",
+      // Connected above; the stand-in sandbox calls no provider.
+      model: "noop/default",
+      actorEmail: ACTOR_EMAIL,
+      actorDisplayName: "Compose Smoke",
+    },
   });
   if (status !== 201) fail(`session create returned ${status}`, body);
   if (!body?.sessionId) fail("session create returned no sessionId", body);
@@ -243,10 +481,17 @@ async function fakeModalState() {
 
 async function main() {
   if (!SERVICE_SECRET) fail("SERVICE_AUTH_SECRET_SLACK_BOT is not set");
+  if (!WEB_SERVICE_SECRET) fail("SERVICE_AUTH_SECRET_WEB is not set");
+  if (!OWNER_COOKIE) fail("SMOKE_OWNER_COOKIE is not set");
 
   console.log("compose smoke: session round-trip");
   await health();
 
+  await connectNoopProvider();
+  await connectVertexServiceAccount();
+  await exerciseKeylessVertex();
+  await connectBedrockApiKey();
+  await exerciseKeylessBedrock();
   const sessionId = await createSession();
   await attachmentRoundTrip(sessionId);
   const token = await mintWsToken(sessionId);

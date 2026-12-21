@@ -1,6 +1,7 @@
 import { readBodyCapped } from "@open-inspect/shared/http-body";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceJsonBodyContentType, isJsonContentType } from "@/lib/bff-request-guard";
 import { serializeBrowserSessionCookies } from "@/lib/browser-session-cookie";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { PRIVATE_NO_STORE_HEADERS, relayJsonResponse } from "@/lib/control-plane-json-proxy";
@@ -65,11 +66,19 @@ async function relaySettingsResource(
             { status: 401, headers: PRIVATE_NO_STORE_HEADERS }
           );
         }
+        const mediaTypeRejection = enforceJsonBodyContentType(request, { allowEmptyBody: true });
+        if (mediaTypeRejection) return mediaTypeRejection;
         const body = await readMutationBody(request, maxBodyBytes);
         if (!body) {
           return NextResponse.json(
             { error: "Request body is too large" },
             { status: 413, headers: PRIVATE_NO_STORE_HEADERS }
+          );
+        }
+        if (body.byteLength > 0 && !isJsonContentType(request.headers.get("content-type"))) {
+          return NextResponse.json(
+            { error: "Content-Type must be application/json" },
+            { status: 415, headers: PRIVATE_NO_STORE_HEADERS }
           );
         }
         init.body = new TextDecoder().decode(body);

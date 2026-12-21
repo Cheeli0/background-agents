@@ -13,6 +13,7 @@ import {
   applyModelPreferenceChanges,
   normalizeValidModels,
 } from "@open-inspect/shared/models";
+import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import { MODEL_PREFERENCES_KEY, useEnabledModels } from "@/hooks/use-enabled-models";
 import { ModelsSettings } from "./models-settings";
 
@@ -44,9 +45,14 @@ function CachedModels() {
   return <span data-testid="cached-models">{JSON.stringify(enabledModels)}</span>;
 }
 
+function apiKey(id: ProviderConnection["id"]): ProviderConnection {
+  return { id, apiKey: true, subscription: false };
+}
+
 function renderSettings(
   enabledModels = ["openai/gpt-6.2-sol"],
-  children: ReactNode = <ModelsSettings />
+  children: ReactNode = <ModelsSettings />,
+  providerConnections?: ProviderConnection[]
 ) {
   return render(
     <SWRConfig
@@ -56,6 +62,7 @@ function renderSettings(
           [MODEL_PREFERENCES_KEY]: {
             enabledModels,
             revision: 1,
+            ...(providerConnections ? { providerConnections } : {}),
           },
         },
         revalidateIfStale: false,
@@ -112,6 +119,49 @@ describe("ModelsSettings", () => {
     });
   });
 
+  it("toggles a Vertex model whose id contains @ and saves it unchanged", async () => {
+    // Derived from the catalog so the test does not pin to a specific model.
+    const group = MODEL_OPTIONS.find((g) =>
+      g.models.some((m) => m.id.startsWith("google-vertex/"))
+    )!;
+    const model = group.models.find((m) => m.id.includes("@"))!;
+    const fetchMock = createSaveMock(["openai/gpt-6.2-sol"]);
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderSettings(["openai/gpt-6.2-sol"], <ModelsSettings />, [
+      apiKey("openai"),
+      apiKey("google-vertex"),
+    ]);
+
+    // Display names can repeat across providers, so address the switch by its model id.
+    await user.click(document.getElementById(`model-toggle-${model.id}`)!);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      changes: [{ modelId: model.id, enabled: true }],
+    });
+    expect(JSON.parse(screen.getByTestId("cached-models").textContent!)).toContain(model.id);
+  });
+
+  it("toggles a Bedrock model whose id contains : and saves it unchanged", async () => {
+    const id = "amazon-bedrock/global.amazon.nova-2-lite-v1:0";
+    const fetchMock = createSaveMock(["openai/gpt-6.2-sol"]);
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderSettings(["openai/gpt-6.2-sol"], <ModelsSettings />, [
+      apiKey("openai"),
+      apiKey("amazon-bedrock"),
+    ]);
+
+    const toggle = getModelSwitch(/Nova 2 Lite/);
+    expect(toggle).toHaveAttribute("id", `model-toggle-${id}`);
+    await user.click(toggle);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      changes: [{ modelId: id, enabled: true }],
+    });
+    expect(JSON.parse(screen.getByTestId("cached-models").textContent!)).toContain(id);
+  });
+
   it("automatically saves category actions", async () => {
     const fetchMock = createSaveMock(["openai/gpt-6.2-sol"]);
     vi.stubGlobal("fetch", fetchMock);
@@ -125,6 +175,73 @@ describe("ModelsSettings", () => {
     await user.click(category.getByRole("button", { name: "Disable all" }));
     expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({
       changes: MODEL_OPTIONS[0].models.map((model) => ({ modelId: model.id, enabled: false })),
+    });
+  });
+
+  it("lists unconnected models disabled, with a link to connect their provider", async () => {
+    const fetchMock = createSaveMock(["openai/gpt-6.2-sol", "anthropic/claude-sonnet-5-5"]);
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderSettings(["openai/gpt-6.2-sol", "anthropic/claude-sonnet-5-5"], <ModelsSettings />, [
+      apiKey("openai"),
+    ]);
+
+    expect(getModelSwitch(/GPT-6.2 Sol/)).toBeEnabled();
+    expect(getModelSwitch(/Claude Haiku 4.5/)).toBeDisabled();
+    const haikuRow = getModelSwitch(/Claude Haiku 4.5/).parentElement!;
+    expect(within(haikuRow).getByText(/Anthropic not connected/)).toBeInTheDocument();
+    expect(within(haikuRow).getByRole("link", { name: "Connect provider" })).toHaveAttribute(
+      "href",
+      "/settings?tab=model-providers"
+    );
+    await user.click(getModelSwitch(/Claude Haiku 4.5/));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // An enabled model from an unconnected provider can still be switched off.
+    const sonnetSwitch = document.getElementById("model-toggle-anthropic/claude-sonnet-5-5")!;
+    expect(sonnetSwitch).toBeEnabled();
+    await user.click(sonnetSwitch);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      changes: [{ modelId: "anthropic/claude-sonnet-5-5", enabled: false }],
+    });
+  });
+
+  it("hides a category action when none of its models is connected or enabled", () => {
+    renderSettings(["openai/gpt-6.2-sol"], <ModelsSettings />, [apiKey("noop")]);
+    const category = within(screen.getByRole("heading", { name: "Anthropic" }).parentElement!);
+    // No Anthropic model is connected or enabled, so there is nothing to toggle.
+    expect(category.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("counts a model connected when any harness can use the subscription, and says which", () => {
+    renderSettings(["openai/gpt-6.2-sol"], <ModelsSettings />, [
+      apiKey("openai"),
+      { id: "anthropic", apiKey: false, subscription: true },
+    ]);
+    // OpenCode cannot use a Claude subscription, but the Claude harness can.
+    expect(getModelSwitch(/Claude Haiku 4.5/)).toBeEnabled();
+    const haikuRow = getModelSwitch(/Claude Haiku 4.5/).parentElement!;
+    expect(
+      within(haikuRow).getByText(/Subscription only: runs on Claude Agent/)
+    ).toBeInTheDocument();
+    expect(
+      within(haikuRow).getByRole("link", { name: "Add API key for all harnesses" })
+    ).toBeInTheDocument();
+    // A provider connected by API key serves every harness: no note.
+    const gptRow = getModelSwitch(/GPT-6.2 Sol/).parentElement!;
+    expect(within(gptRow).queryByText(/Subscription only/)).not.toBeInTheDocument();
+  });
+
+  it("enables only connected models with Enable all", async () => {
+    const fetchMock = createSaveMock(["openai/gpt-6.2-sol"]);
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderSettings(["openai/gpt-6.2-sol"], <ModelsSettings />, [apiKey("openai")]);
+    const openai = MODEL_OPTIONS.find((group) => group.category === "OpenAI")!;
+    const category = within(screen.getByRole("heading", { name: "OpenAI" }).parentElement!);
+    await user.click(category.getByRole("button", { name: "Enable all" }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      changes: openai.models.map((model) => ({ modelId: model.id, enabled: true })),
     });
   });
 
@@ -178,7 +295,7 @@ describe("ModelsSettings", () => {
   it("uses external cache updates for both the switches and the next save", async () => {
     let updateCache!: ReturnType<typeof useSWRConfig>["mutate"];
     function CacheAccess() {
-      // eslint-disable-next-line react-hooks/globals -- test harness captures SWR mutate for the assertions below.
+      // oxlint-disable-next-line react/globals -- test harness captures SWR mutate for the assertions below.
       updateCache = useSWRConfig().mutate;
       return <ModelsSettings />;
     }
@@ -197,7 +314,7 @@ describe("ModelsSettings", () => {
       );
     });
     expect(getModelSwitch(/GPT-6.2 Sol/)).not.toBeChecked();
-    expect(getModelSwitch(/Claude Sonnet 5.5/)).toBeChecked();
+    expect(document.getElementById("model-toggle-anthropic/claude-sonnet-5-5")).toBeChecked();
     await user.click(getModelSwitch(/Claude Haiku 4.5/));
     expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
       changes: [{ modelId: "anthropic/claude-haiku-4-5", enabled: true }],

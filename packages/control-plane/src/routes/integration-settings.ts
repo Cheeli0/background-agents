@@ -7,12 +7,30 @@ import {
   DEFAULT_MAX_TOTAL_CHILD_SESSIONS,
   DEFAULT_LINEAR_UNBOUND_CHANNELS,
   type EnvironmentSettingsIntegrationId,
+  type IntegrationConfigurationStatus,
   type IntegrationId,
 } from "@open-inspect/shared/types/integrations";
 import { getValidHarnessOrDefault } from "@open-inspect/shared/harnesses";
 import {
+  checkClassificationSettings,
+  isClassificationIntegrationId,
+  isClassificationProvider,
+  pinnedApiKeyUnavailableIssue,
+  pinnedClassificationApiKeyId,
+  type ClassificationConfigurationIssue,
+  type ClassificationIntegrationId,
+} from "@open-inspect/shared/classification";
+import {
+  getModelProviderId,
+  getValidModel,
+  isNoopProviderEnabled,
+} from "@open-inspect/shared/models";
+import type { ModelProviderSelections } from "@open-inspect/shared/types/provider-accounts";
+import { apiKeyExists } from "../db/provider-api-keys";
+import {
   IntegrationSettingsStore,
   IntegrationSettingsValidationError,
+  type IntegrationSettingsWriteOptions,
   isValidIntegrationId,
   supportsEnvironmentSettings,
 } from "../db/integration-settings";
@@ -35,6 +53,7 @@ import {
   environmentRequirement,
 } from "./shared";
 import { parseJsonBody } from "./body";
+import { getProviderConnections } from "../model-providers/connection-status";
 
 const logger = createLogger("router:integration-settings");
 
@@ -47,6 +66,81 @@ function extractSettings(body: unknown): Record<string, unknown> | Response {
     return error("Request body must include settings object", 400);
   }
   return body.settings;
+}
+
+/**
+ * Live state a settings write is checked against. Only the integrations that choose a model for
+ * their sessions need the connected providers, so the others skip the lookup.
+ */
+async function writeOptions(
+  id: IntegrationId,
+  env: Env,
+  db: SqlDatabase
+): Promise<IntegrationSettingsWriteOptions> {
+  if (id !== "github" && id !== "linear" && id !== "slack") return {};
+  return {
+    providerConnections: await getProviderConnections(db, env),
+    requireClassificationModel: isClassificationIntegrationId(id),
+    noopProviderEnabled: isNoopProviderEnabled(env),
+  };
+}
+
+/**
+ * Whether the deployment runs the integration's bot. The Cloudflare deploy binds SLACK_BOT /
+ * LINEAR_BOT only when that bot is enabled; the per-bot service secrets are always set, so they
+ * say nothing. Without a binding (a first deploy with service bindings off, or the Node host)
+ * this reports false, which only hides the "not configured" state.
+ */
+function isBotDeployed(id: ClassificationIntegrationId, env: Env): boolean {
+  return Boolean(id === "slack" ? env.SLACK_BOT : env.LINEAR_BOT);
+}
+
+type ClassificationStatusSettings = {
+  classificationModel?: string;
+  providerSelections?: ModelProviderSelections;
+};
+
+/**
+ * Configuration status of an integration whose bot classifies targets, from its stored settings
+ * and the live provider connections. Undefined when the connections cannot be read, so a settings
+ * read never fails because of it.
+ */
+async function configurationStatus(
+  id: ClassificationIntegrationId,
+  defaults: ClassificationStatusSettings | undefined,
+  env: Env,
+  ctx: RequestContext
+): Promise<IntegrationConfigurationStatus | undefined> {
+  let issue: ClassificationConfigurationIssue | null;
+  try {
+    // Same order as the classify route: a pin whose provider has no key left reports the pin.
+    issue = checkClassificationSettings(defaults, await getProviderConnections(ctx.db, env), {
+      noopEnabled: isNoopProviderEnabled(env),
+    });
+    // A pinned API key that is gone while others remain refuses classification too.
+    const model = getValidModel(defaults?.classificationModel);
+    const provider = model ? getModelProviderId(model) : undefined;
+    const pinnedKeyId =
+      !issue && isClassificationProvider(provider)
+        ? pinnedClassificationApiKeyId(provider, defaults?.providerSelections)
+        : undefined;
+    if (pinnedKeyId && !(await apiKeyExists(ctx.db, provider!, pinnedKeyId))) {
+      issue = pinnedApiKeyUnavailableIssue(provider!);
+    }
+  } catch (e) {
+    logger.warn("integration_settings.status_unavailable", {
+      integration_id: id,
+      error: e instanceof Error ? e.message : String(e),
+      request_id: ctx.request_id,
+      trace_id: ctx.trace_id,
+    });
+    return undefined;
+  }
+  return { configured: !issue, botDeployed: isBotDeployed(id, env), issues: issue ? [issue] : [] };
+}
+
+function validationErrorResponse(e: IntegrationSettingsValidationError): Response {
+  return e.code ? json({ error: e.message, code: e.code }, 400) : error(e.message, 400);
 }
 
 function integrationId(id: string): IntegrationId | null {
@@ -97,7 +191,10 @@ async function handleGetIntegrationSettings(
 
   const store = new IntegrationSettingsStore(ctx.db);
   const settings = await store.getGlobal(id);
-  return json({ integrationId: id, settings });
+  if (!isClassificationIntegrationId(id)) return json({ integrationId: id, settings });
+  const defaults = settings?.defaults as ClassificationStatusSettings | undefined;
+  const status = await configurationStatus(id, defaults, env, ctx);
+  return json({ integrationId: id, settings, ...(status ? { status } : {}) });
 }
 
 async function handleSetIntegrationSettings(
@@ -117,7 +214,7 @@ async function handleSetIntegrationSettings(
   const store = new IntegrationSettingsStore(ctx.db);
 
   try {
-    await store.setGlobal(id, settings);
+    await store.setGlobal(id, settings, await writeOptions(id, env, ctx.db));
 
     logger.info("integration_settings.updated", {
       event: "integration_settings.updated",
@@ -128,9 +225,7 @@ async function handleSetIntegrationSettings(
 
     return json({ status: "updated", integrationId: id });
   } catch (e) {
-    if (e instanceof IntegrationSettingsValidationError) {
-      return error(e.message, 400);
-    }
+    if (e instanceof IntegrationSettingsValidationError) return validationErrorResponse(e);
     logger.error("Failed to update integration settings", {
       error: e instanceof Error ? e.message : String(e),
       request_id: ctx.request_id,
@@ -228,7 +323,7 @@ async function handleSetRepoSettings(
   const repo = `${owner}/${name}`;
 
   try {
-    await store.setRepoSettings(id, repo, settings);
+    await store.setRepoSettings(id, repo, settings, await writeOptions(id, env, ctx.db));
 
     logger.info("integration_repo_settings.updated", {
       event: "integration_repo_settings.updated",
@@ -240,9 +335,7 @@ async function handleSetRepoSettings(
 
     return json({ status: "updated", integrationId: id, repo });
   } catch (e) {
-    if (e instanceof IntegrationSettingsValidationError) {
-      return error(e.message, 400);
-    }
+    if (e instanceof IntegrationSettingsValidationError) return validationErrorResponse(e);
     logger.error("Failed to update repo integration settings", {
       error: e instanceof Error ? e.message : String(e),
       request_id: ctx.request_id,
@@ -332,9 +425,7 @@ async function handleSetEnvironmentSettings(
 
     return json({ status: "updated", integrationId, environmentId });
   } catch (e) {
-    if (e instanceof IntegrationSettingsValidationError) {
-      return error(e.message, 400);
-    }
+    if (e instanceof IntegrationSettingsValidationError) return validationErrorResponse(e);
     logger.error("Failed to update environment integration settings", {
       error: e instanceof Error ? e.message : String(e),
       request_id: ctx.request_id,
@@ -404,9 +495,12 @@ async function handleGetResolvedConfig(
         model: githubSettings.model ?? null,
         harness,
         reasoningEffort: githubSettings.reasoningEffort ?? null,
+        // Applied by session creation for github-bot sessions; returned for display.
+        providerSelections: githubSettings.providerSelections ?? null,
         autoReviewOnOpen: githubSettings.autoReviewOnOpen ?? true,
         enabledRepos,
         allowedTriggerUsers: githubSettings.allowedTriggerUsers ?? null,
+        additionalTriggerUsers: githubSettings.additionalTriggerUsers ?? [],
         codeReviewInstructions: githubSettings.codeReviewInstructions ?? null,
         commentActionInstructions: githubSettings.commentActionInstructions ?? null,
       },
@@ -424,6 +518,8 @@ async function handleGetResolvedConfig(
         harness,
         model: linearSettings.model ?? null,
         reasoningEffort: linearSettings.reasoningEffort ?? null,
+        // Applied by session creation for linear-bot sessions; returned for display.
+        providerSelections: linearSettings.providerSelections ?? null,
         allowUserPreferenceOverride: linearSettings.allowUserPreferenceOverride ?? true,
         allowLabelModelOverride: linearSettings.allowLabelModelOverride ?? true,
         emitToolProgressActivities: linearSettings.emitToolProgressActivities ?? true,

@@ -14,19 +14,26 @@ const INSTRUCTION_PLACEHOLDERS: Partial<Record<AutomationTriggerType, string>> =
     "Review this pull request and provide feedback. Check for code quality issues, potential bugs, and suggest improvements.",
 };
 
+const GITHUB_COMMAND_PLACEHOLDER =
+  "Review the pull request this comment is on. Focus on security and correctness, and post your findings as a review on the pull request.";
+
 interface AutomationInstructionsFieldProps {
   value: string;
   triggerType: AutomationTriggerType;
+  /** The trigger is a GitHub command, whose runs start from a comment rather than an event. */
+  githubCommand?: boolean;
   onChange: (value: string) => void;
 }
 
 export function AutomationInstructionsField({
   value,
   triggerType,
+  githubCommand = false,
   onChange,
 }: AutomationInstructionsFieldProps) {
-  const placeholder =
-    triggerType === "schedule"
+  const placeholder = githubCommand
+    ? GITHUB_COMMAND_PLACEHOLDER
+    : triggerType === "schedule"
       ? "Run the test suite and fix any failing tests. If all tests pass, look for TODO comments and address the most impactful one."
       : (INSTRUCTION_PLACEHOLDERS[triggerType] ??
         "Process this webhook payload and take the appropriate action.");

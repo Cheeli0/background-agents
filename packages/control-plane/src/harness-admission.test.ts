@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_MODEL } from "@open-inspect/shared/models";
+import { DEFAULT_MODEL, TEST_MODELS, getModelProviderId } from "@open-inspect/shared/models";
+import type { ModelProviderId, ProviderConnection } from "@open-inspect/shared/model-providers";
 import type { SqlDatabase } from "./db/sql-database";
 import {
+  HarnessAdmissionError,
+  harnessErrorResponse,
   resolveHarnessSelection,
   resolveChildHarnessSelection,
   resolveHarnessAutomationUpdate,
@@ -26,24 +29,16 @@ describe("consolidated selection boundaries", () => {
         validateHarnessExecution(db, { harness, model: DEFAULT_MODEL, reasoningEffort: "invalid" })
       ).resolves.toBeUndefined();
       expect(getEnabledModels).not.toHaveBeenCalled();
+      expect(() => resolveHarnessInitialization(harness, { model: "unknown" })).toThrow(
+        "is no longer supported"
+      );
       expect(resolveHarnessInitialization(harness, {})).toEqual({
         model: DEFAULT_MODEL,
         reasoningEffort: undefined,
       });
-      // A retired or unknown model is refused, never replaced with the default.
-      expect(() =>
-        resolveHarnessInitialization(harness, { model: "anthropic/claude-sonnet-4-6" })
-      ).toThrow('Model "anthropic/claude-sonnet-4-6" is no longer supported.');
     }
   );
   it("checks current native model availability and resolved auth again at dispatch", async () => {
-    await expect(
-      validateHarnessExecution(
-        db,
-        { harness: "codex", model: "openai/gpt-6.2-sol" },
-        { openai: "legacy_scoped_oauth" }
-      )
-    ).rejects.toThrow("legacy_scoped_oauth");
     getEnabledModels.mockResolvedValue([DEFAULT_MODEL]);
     await expect(
       validateHarnessExecution(db, { harness: "codex", model: "openai/gpt-6.2-sol" })
@@ -79,10 +74,10 @@ describe("consolidated selection boundaries", () => {
     await expect(
       resolveHarnessAutomationUpdate(
         db,
-        { model: DEFAULT_MODEL, reasoningEffort: "xhigh" },
-        { harness: "opencode", model: "anthropic/claude-haiku-4-5", executionChanged: true }
+        { model: DEFAULT_MODEL, reasoningEffort: "max" },
+        { harness: "opencode", model: "xai/grok-build-0.1", executionChanged: true }
       )
-    ).resolves.toEqual({ model: "anthropic/claude-haiku-4-5", reasoningEffort: null });
+    ).resolves.toEqual({ model: "xai/grok-build-0.1", reasoningEffort: null });
   });
   it("reuses the loaded catalog for native child model and effort inheritance", async () => {
     getEnabledModels.mockRejectedValue(new Error("must not reread the catalog"));
@@ -96,16 +91,16 @@ describe("consolidated selection boundaries", () => {
     ).resolves.toEqual({ model: "openai/gpt-6.2-sol", reasoningEffort: "max" });
     expect(getEnabledModels).not.toHaveBeenCalled();
   });
-  it("uses a qualified enabled child default when the parent model is disabled", async () => {
-    getEnabledModels.mockResolvedValue([DEFAULT_MODEL, "openai/gpt-6-luna"]);
+  it("uses a qualified enabled child default and drops incompatible inherited effort", async () => {
+    getEnabledModels.mockResolvedValue([DEFAULT_MODEL, "noop/codex"]);
     await expect(
       resolveChildHarnessSelection(
         db,
         { harness: "codex", model: "openai/gpt-6.2-sol", reasoningEffort: "max" },
         {},
-        [DEFAULT_MODEL, "openai/gpt-6-luna"]
+        [DEFAULT_MODEL, "noop/codex"]
       )
-    ).resolves.toEqual({ model: "openai/gpt-6-luna", reasoningEffort: "max" });
+    ).resolves.toEqual({ model: "noop/codex", reasoningEffort: "low" });
   });
   it("rejects explicitly incompatible child effort rather than discarding it", async () => {
     await expect(
@@ -128,7 +123,7 @@ describe("consolidated selection boundaries", () => {
 });
 beforeEach(() => {
   getEnabledModels.mockReset();
-  getEnabledModels.mockResolvedValue([DEFAULT_MODEL, "openai/gpt-6.2-sol", "openai/gpt-6.1-terra"]);
+  getEnabledModels.mockResolvedValue([DEFAULT_MODEL, "openai/gpt-6.2-sol", "openai/gpt-6.2-astra"]);
 });
 
 describe("Codex admission", () => {
@@ -157,7 +152,7 @@ describe("Codex admission", () => {
   );
   it("rejects disabled native models and unavailable preference storage", async () => {
     await expect(
-      resolveHarnessSelection(db, { harness: "codex", model: "openai/gpt-6.2-astra" })
+      resolveHarnessSelection(db, { harness: "codex", model: "openai/gpt-6.3-astra" })
     ).rejects.toThrow("not enabled");
     getEnabledModels.mockRejectedValue(new Error("storage unavailable"));
     await expect(resolveHarnessSelection(db, { harness: "codex" })).rejects.toThrow(
@@ -170,5 +165,184 @@ describe("Codex admission", () => {
       reasoningEffort: null,
     });
     expect(getEnabledModels).not.toHaveBeenCalled();
+  });
+});
+
+describe("provider connection admission", () => {
+  const key = (id: ModelProviderId): ProviderConnection => ({
+    id,
+    apiKey: true,
+    subscription: false,
+  });
+  const subscription = (id: ModelProviderId): ProviderConnection => ({
+    id,
+    apiKey: false,
+    subscription: true,
+  });
+  const noopOnly = [key("noop")];
+  const defaultProvider = getModelProviderId(DEFAULT_MODEL)!;
+
+  beforeEach(() => {
+    getEnabledModels.mockReset();
+  });
+
+  it("refuses an explicit model whose provider is not connected, naming the provider", async () => {
+    const rejection = resolveHarnessSelection(db, {
+      harness: "opencode",
+      model: DEFAULT_MODEL,
+      providerConnections: noopOnly,
+    });
+    await expect(rejection).rejects.toBeInstanceOf(HarnessAdmissionError);
+    await expect(rejection).rejects.toMatchObject({
+      status: 400,
+      code: "provider_not_connected",
+      provider: defaultProvider,
+      message: expect.stringContaining("Settings › Model Providers"),
+    });
+    expect(getEnabledModels).not.toHaveBeenCalled();
+  });
+
+  it("resolves an omitted legacy model to a connected enabled model", async () => {
+    getEnabledModels.mockResolvedValue([DEFAULT_MODEL, TEST_MODELS.reasoning, TEST_MODELS.default]);
+    await expect(
+      resolveHarnessSelection(db, { harness: "opencode", providerConnections: noopOnly })
+    ).resolves.toEqual({ model: TEST_MODELS.reasoning, reasoningEffort: null });
+  });
+
+  it("keeps the omitted legacy default when its provider is connected", async () => {
+    await expect(
+      resolveHarnessSelection(db, {
+        harness: "opencode",
+        providerConnections: [key(defaultProvider)],
+      })
+    ).resolves.toEqual({ model: DEFAULT_MODEL, reasoningEffort: null });
+    expect(getEnabledModels).not.toHaveBeenCalled();
+  });
+
+  it("names the default's provider when nothing enabled is connected", async () => {
+    getEnabledModels.mockResolvedValue([DEFAULT_MODEL]);
+    await expect(
+      resolveHarnessSelection(db, { harness: "opencode", providerConnections: [] })
+    ).rejects.toMatchObject({ code: "provider_not_connected", provider: defaultProvider });
+  });
+
+  it("picks the first connected enabled model for an omitted strict model", async () => {
+    getEnabledModels.mockResolvedValue(["openai/gpt-6.2-sol", TEST_MODELS.codex]);
+    await expect(
+      resolveHarnessSelection(db, { harness: "codex", providerConnections: noopOnly })
+    ).resolves.toMatchObject({ model: TEST_MODELS.codex });
+  });
+
+  it("refuses a disconnected provider at execution on every harness", async () => {
+    for (const harness of ["opencode", "claude"] as const) {
+      await expect(
+        validateHarnessExecution(db, { harness, model: DEFAULT_MODEL }, undefined, noopOnly)
+      ).rejects.toMatchObject({ code: "provider_not_connected" });
+      await expect(
+        validateHarnessExecution(db, { harness, model: DEFAULT_MODEL }, undefined, [
+          key(defaultProvider),
+        ])
+      ).resolves.toBeUndefined();
+    }
+  });
+
+  it("checks a child's model against the connected providers", async () => {
+    await expect(
+      resolveChildHarnessSelection(
+        db,
+        { harness: "opencode", model: DEFAULT_MODEL, reasoningEffort: null },
+        {},
+        [DEFAULT_MODEL],
+        noopOnly
+      )
+    ).rejects.toMatchObject({ code: "provider_not_connected" });
+  });
+
+  it("counts a subscription only on harnesses that can use it", async () => {
+    const anthropicSubscription = [subscription("anthropic")];
+    const model = "anthropic/claude-sonnet-5-5";
+    // OpenCode reaches Anthropic only through an API key.
+    await expect(
+      resolveHarnessSelection(db, {
+        harness: "opencode",
+        model,
+        providerConnections: anthropicSubscription,
+      })
+    ).rejects.toMatchObject({ code: "provider_not_connected", provider: "anthropic" });
+    await expect(
+      validateHarnessExecution(db, { harness: "opencode", model }, undefined, anthropicSubscription)
+    ).rejects.toMatchObject({ code: "provider_not_connected" });
+    await expect(
+      resolveHarnessSelection(db, {
+        harness: "claude",
+        model,
+        providerConnections: anthropicSubscription,
+      })
+    ).resolves.toMatchObject({ model });
+    await expect(
+      resolveHarnessSelection(db, {
+        harness: "opencode",
+        model,
+        providerConnections: [key("anthropic")],
+      })
+    ).resolves.toMatchObject({ model });
+  });
+
+  it("refuses a legacy child whose inherited provider is disconnected instead of substituting", async () => {
+    await expect(
+      resolveChildHarnessSelection(
+        db,
+        { harness: "opencode", model: DEFAULT_MODEL, reasoningEffort: null },
+        {},
+        [DEFAULT_MODEL, TEST_MODELS.default],
+        noopOnly
+      )
+    ).rejects.toMatchObject({ code: "provider_not_connected", provider: defaultProvider });
+  });
+
+  it("still substitutes a connected enabled model for a disabled inherited legacy model", async () => {
+    await expect(
+      resolveChildHarnessSelection(
+        db,
+        { harness: "opencode", model: TEST_MODELS.reasoning, reasoningEffort: null },
+        {},
+        [DEFAULT_MODEL, TEST_MODELS.default],
+        noopOnly
+      )
+    ).resolves.toMatchObject({ model: TEST_MODELS.default });
+  });
+
+  it("checks automation updates only when the execution changes", async () => {
+    const existing = { model: DEFAULT_MODEL, reasoningEffort: null };
+    await expect(
+      resolveHarnessAutomationUpdate(db, existing, {
+        harness: "opencode",
+        executionChanged: false,
+        providerConnections: noopOnly,
+      })
+    ).resolves.toEqual(existing);
+    await expect(
+      resolveHarnessAutomationUpdate(db, existing, {
+        harness: "opencode",
+        reasoningEffort: null,
+        executionChanged: true,
+        providerConnections: noopOnly,
+      })
+    ).rejects.toMatchObject({ code: "provider_not_connected" });
+  });
+
+  it("renders provider_not_connected with its code and provider", async () => {
+    const response = harnessErrorResponse(
+      new HarnessAdmissionError("needs Anthropic", 400, "provider_not_connected", "anthropic")
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "needs Anthropic",
+      code: "provider_not_connected",
+      provider: "anthropic",
+    });
+    expect(await harnessErrorResponse(new HarnessAdmissionError("other", 409)).json()).toEqual({
+      error: "other",
+    });
   });
 });

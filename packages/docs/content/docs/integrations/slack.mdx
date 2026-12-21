@@ -4,7 +4,7 @@ description: Start OpenInspect sessions from Slack channels and DMs, continue th
 audience: user
 owner: integrations
 status: published
-lastReviewed: "2026-10-31"
+lastReviewed: "2026-12-05"
 relatedCode:
   - docs/integrations/SLACK.md
   - docs/CLAUDE_AGENT.md
@@ -22,6 +22,7 @@ relatedCode:
   - packages/slack-bot/src/events/message-handler.ts
   - packages/slack-bot/src/solo-threads.ts
   - packages/slack-bot/src/classifier/catalog.ts
+  - packages/shared/src/classification.ts
   - packages/web/src/components/settings/integrations/slack-integration-settings.tsx
   - docs/HOW_IT_WORKS.md
 ---
@@ -115,7 +116,7 @@ Invite the bot first, then mention it. Name the repository when the request coul
 @OpenInspect update the billing docs in acme/api
 ```
 
-OpenInspect picks a target in this order: a matching [routing rule](#routing-rules), then a channel association, then a classifier that looks at your message, the channel, and recent thread context. The classifier can pick an environment as well as a repository, and it can pick **No repository** when the task does not need a codebase. If the match is unclear, OpenInspect asks you to choose in the thread.
+OpenInspect picks a target in this order: a matching [routing rule](#routing-rules), then a channel association, then a classifier that looks at your message, the channel, and recent thread context. The classifier runs on the [classification model](#classification-model) an administrator picks. It can pick an environment as well as a repository, and it can pick **No repository** when the task does not need a codebase. If the match is unclear, OpenInspect asks you to choose in the thread.
 
 Channel sessions do not use your personal memories, because their replies post where others read them. Repository and environment memories still apply.
 
@@ -219,6 +220,14 @@ When a request is accepted, OpenInspect posts a working reply in the thread and 
 
 If the agent created a branch but no pull request, Slack may also show a **Create PR** button. Detailed event logs stay in the web session.
 
+### While the agent works
+
+Each thread is a Slack agent session. It appears in your sessions list, titled with the first line of the request. While a turn runs, Slack shows its working indicator with a stop button. Clicking it stops the session as you, so you need permission to stop it.
+
+Once the agent starts using tools, a progress message lists what it is doing as a checklist and updates about every three seconds. When the turn ends, the checklist shows whether it finished, failed, or was stopped.
+
+The stop button needs the `agent_session_stopped` bot event. Existing installs must add it under **Event Subscriptions**.
+
 Generated PNG, JPEG, WebP, or MP4 session artifacts are attached to the completion: at most five files, 10 MiB per file, 25 MiB total. Anything beyond that stays available through **View Session**. Files merely written into the repository are not uploaded. Media delivery needs the Slack app's `files:write` scope and a one-time reinstall.
 
 ## App Home preferences
@@ -267,7 +276,7 @@ The settings form lists only models the selected harness can run and rejects sav
 
 A harness change applies to new sessions. Each thread keeps the harness its session started on. If the bot cannot read the Slack settings, App Home may show OpenCode as the workspace-harness display fallback without changing the user's saved App Home harness. This does not permit a new launch: new session requests are refused until Slack settings are available.
 
-Slack sessions are unattended, so Claude Agent sessions started from Slack are automated sessions. They use the default Claude account when its **Automated authentication** allows it, otherwise `ANTHROPIC_API_KEY`. This applies when a user picks Claude Agent in App Home too, even if the workspace harness is OpenCode. Set **Automated authentication** to **No account (API key)** to keep them on the key. See [Provider accounts](/models/provider-accounts).
+Slack sessions are unattended, so Claude Agent sessions started from Slack are automated sessions. They use the provider's **Default** connection: the default Claude account or an Anthropic API key. This applies when a user picks Claude Agent in App Home too, even if the workspace harness is OpenCode. Make an API key the default connection to keep them on a key. See [Model providers](/models/provider-accounts).
 
 <Callout type="warn" title="Claude Agent loads repository configuration">
   A Claude Agent session loads the repository's `CLAUDE.md` and `.claude/` settings and hooks, and
@@ -277,6 +286,15 @@ Slack sessions are unattended, so Claude Agent sessions started from Slack are a
 </Callout>
 
 A repository's first Claude Agent sessions can start without its prebuilt image if that image is older than the Claude Agent image floor, so they take longer until the image is rebuilt.
+
+### Classification model
+
+The **Classification model** is the model the classifier uses to pick a target from your message. It is separate from the **Default model** for sessions and does not need to be enabled under Settings › Models.
+
+- The list offers Anthropic, OpenAI, Google Vertex AI, and Amazon Bedrock models whose provider has an **API key** connected under [Model providers](/models/provider-accounts). For Google Vertex AI the credential is a service account, and Claude and Gemini models are offered; for Amazon Bedrock it is a Bedrock API key. A Claude or ChatGPT subscription does not count, and neither do the keyless Google Vertex AI and Amazon Bedrock connections, because classification calls the provider's API directly.
+- Saving the Slack settings requires a classification model. **Save routing rules** also needs a saved classification model first. **Reset** puts the Defaults back and keeps both the routing rules and the classification model.
+- Until one is picked, or while its provider has no API key, the settings page marks Slack as not configured, the bot asks the requester to pick a target, and the thread gets a notice asking an administrator to finish the setup.
+- "Not configured" does not cover a key the provider rejects or a model the key cannot access, because the settings page cannot know about those until a classification runs. They show up as the admin notice on the next message the bot classifies, and the bot asks the requester to pick a target.
 
 ### Team channel bindings
 
@@ -294,21 +312,24 @@ Classification and pickers use live channel- and actor-scoped catalogs. A bound 
 
 ### Routing rules
 
-Map keywords to repositories or environments under **Routing rules** so common requests route without guessing. With `frontend → acme/web-app` and `api → acme/backend`:
+Map keywords to repositories, environments, or **No repository** under **Routing rules** so common requests route without guessing. Choose **No repository** for tasks that do not need a codebase. These sessions start an empty sandbox without cloning a repository. **Save routing rules** works only after a [classification model](#classification-model) is saved.
+
+With `frontend → acme/web-app`, `api → acme/backend`, and `notes → No repository`:
 
 ```text
 @OpenInspect fix the frontend nav bug        (routes to acme/web-app)
 @OpenInspect add the new api endpoint         (routes to acme/backend)
+@OpenInspect summarize these notes            (starts a No repository session)
 ```
 
-| Rule                           | Behavior                                                                         |
-| ------------------------------ | -------------------------------------------------------------------------------- |
-| Whole words, case-insensitive  | `api` matches "the api is down" but not "rapidly"                                |
-| Channels and DMs               | Rules apply everywhere, which helps in DMs where there is no channel association |
-| Rules beat channel association | An explicit keyword wins over the channel's default repository                   |
-| Ambiguity asks, never guesses  | Two keywords for two repositories open the picker seeded with those candidates   |
-| Stale targets are ignored      | A rule whose repository is no longer accessible becomes inert                    |
-| Active threads are not moved   | A keyword in a thread reply does not change that session's repository            |
+| Rule                           | Behavior                                                                          |
+| ------------------------------ | --------------------------------------------------------------------------------- |
+| Whole words, case-insensitive  | `api` matches "the api is down" but not "rapidly"                                 |
+| Channels and DMs               | Rules apply everywhere, which helps in DMs where there is no channel association  |
+| Rules beat channel association | An explicit keyword wins over the channel's default repository                    |
+| Ambiguity asks, never guesses  | Matching rules for different targets open the picker seeded with those candidates |
+| Stale targets are ignored      | A rule whose repository is no longer accessible becomes inert                     |
+| Active threads are not moved   | A keyword in a thread reply does not change that session's repository             |
 
 ### Session instructions
 
@@ -361,6 +382,23 @@ An automation can start a session when someone posts a matching message in a wat
     Check that the bot has been invited and that your message mentions it. An ordinary channel
     message only starts a session when it matches a Slack message automation. If setup was just
     changed, an operator should confirm the event subscriptions and interactivity URLs.
+
+</Accordion>
+  <Accordion title="The bot always asks you to pick a target">
+    The classifier is not set up. In Settings › Integrations › Slack, pick a **Classification
+    model**, and connect an API key for its provider under Settings › Model Providers; a
+    subscription is not enough. The notice in the thread names what is missing. See
+    [Classification model](#classification-model).
+
+    If the notice says the provider rejected the key, it was revoked or expired. Adding another key
+    is not enough on its own: classification uses the key selected under **Authentication** in the
+    Slack settings, or the provider's default API key when none is selected. Replace the secret of
+    that key with **Edit** under Model Providers, or add a new key and then select it under
+    **Authentication** (or make it the [default API
+    key](/models/provider-accounts#default-connection-and-default-api-key) when Slack uses the
+    default). If the notice says the provider has no such model for this API key (HTTP 404), the
+    model is unknown to the provider or the key cannot access it: pick another **Classification
+    model**, or use a key that can access it.
 
 </Accordion>
   <Accordion title="DMs do not start sessions">

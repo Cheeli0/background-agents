@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getMessageDetails,
@@ -23,8 +24,13 @@ import { resolveSlackActorIdentity } from "../user-identity";
 import { fetchInteractiveThreadContext } from "../interactive-thread-context";
 import { resolveChannelBinding } from "../channel-bindings";
 import { lookupThreadSession } from "../sessions/thread-session-store";
+import { addWorkingReaction, removeWorkingReaction } from "../reactions";
 
 vi.mock("../channel-bindings", () => ({ resolveChannelBinding: vi.fn() }));
+vi.mock("../reactions", () => ({
+  addWorkingReaction: vi.fn(async () => true),
+  removeWorkingReaction: vi.fn(async () => {}),
+}));
 vi.mock("../sessions/thread-session-store", () => ({
   lookupThreadSession: vi.fn(),
   THREAD_CLOSED_MESSAGE: "this session is no longer available from this channel",
@@ -39,10 +45,15 @@ vi.mock(import("@open-inspect/shared/slack"), async (importOriginal) => ({
   updateMessage: vi.fn(async () => ({ ok: true as const })),
 }));
 
+const startingStatus = vi.hoisted(() => ({
+  show: vi.fn(),
+  clear: vi.fn(),
+  written: vi.fn(async () => undefined),
+}));
+
 vi.mock("../messages/blocks", () => ({
-  buildWorkingMessage: vi.fn(() => ({ text: "Starting work...", blocks: [] })),
   formatSessionDefaultsNotice: vi.fn(() => undefined),
-  scheduleStartingStatus: vi.fn(),
+  createStartingStatus: vi.fn(() => startingStatus),
 }));
 
 vi.mock("../pending-requests/pending-request-store", () => ({
@@ -57,7 +68,7 @@ vi.mock("../sessions/session-launcher", () => ({
   loadAuthoritativeSlackLaunchSettings: vi.fn(),
   startSessionAndSendPrompt: vi.fn(async () => ({
     sessionId: "session-1",
-    sessionDefaults: { model: "openai/gpt-6.2-sol", reasoningEffort: "high" },
+    sessionDefaults: { model: TEST_MODELS.reasoning, reasoningEffort: "high" },
     differsFromUserDefaults: false,
   })),
 }));
@@ -80,15 +91,15 @@ const REQUEST_ID = "00000000-0000-4000-8000-000000000001";
 const CLARIFICATION_MESSAGE_TS = "333.444";
 const TURN_PLAN = {
   sessionDefaults: {
-    model: "anthropic/claude-sonnet-5-5" as const,
+    model: TEST_MODELS.reasoning,
     reasoningEffort: "high" as const,
   },
   promptOverrides: {
-    model: "openai/gpt-6.2-sol" as const,
+    model: TEST_MODELS.reasoning,
     reasoningEffort: "high" as const,
   },
   effective: {
-    model: "openai/gpt-6.2-sol" as const,
+    model: TEST_MODELS.reasoning,
     reasoningEffort: "high" as const,
   },
 };
@@ -219,7 +230,7 @@ describe("handleTargetSelection", () => {
         ],
         // A record stored before `launchPlan` existed still launches on the
         // model it resolved to.
-        launchPlan: { sessionDefaults: TURN_PLAN.effective },
+        launchPlan: { sessionDefaults: TURN_PLAN.effective, modelRequested: true },
       })
     );
     expect(deletePendingRequest).toHaveBeenCalledWith(env, REQUEST_ID);
@@ -290,14 +301,14 @@ describe("handleTargetSelection", () => {
     vi.mocked(getLegacyPendingRequest).mockResolvedValue({
       message: "Fix the deploy",
       userId: "U123",
-      inlinePromptOptions: { model: "openai/gpt-6.2-sol", reasoningEffort: "high" },
+      inlinePromptOptions: { model: TEST_MODELS.reasoning, reasoningEffort: "high" },
     });
     const launchSettings = {
       modelSource: "app-home" as const,
-      enabledModels: ["openai/gpt-6.2-sol" as const],
+      enabledModels: [TEST_MODELS.reasoning],
       slackConfig: { harness: "opencode" as const },
       userPreferences: {
-        model: "anthropic/claude-sonnet-5-5",
+        model: TEST_MODELS.reasoning,
         modelOrigin: "app-home" as const,
         reasoningEffort: "max",
         branch: undefined,
@@ -318,9 +329,10 @@ describe("handleTargetSelection", () => {
       expect.objectContaining({
         launchPlan: {
           sessionDefaults: {
-            model: "openai/gpt-6.2-sol",
+            model: TEST_MODELS.reasoning,
             reasoningEffort: "high",
           },
+          modelRequested: true,
         },
         launchSettings,
       })
@@ -346,12 +358,7 @@ describe("handleTargetSelection", () => {
       expect.anything(),
       expect.objectContaining({ target: { kind: "none" } })
     );
-    expect(postMessage).toHaveBeenCalledWith(
-      "xoxb-test",
-      "C123",
-      "Starting work...",
-      expect.objectContaining({ thread_ts: "111.222" })
-    );
+    expect(announceLaunchedSession).toHaveBeenCalled();
   });
 
   it("still launches a text request when the file re-fetch fails", async () => {
@@ -415,23 +422,27 @@ describe("handleTargetSelection", () => {
     expect(vi.mocked(deletePendingRequest).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(updateMessage).mock.invocationCallOrder[0]
     );
-    // The acknowledgement is announced for the person who made the request.
+    // The session is announced only once the picker can no longer launch it again.
+    expect(vi.mocked(announceLaunchedSession).mock.invocationCallOrder[0]).toBeGreaterThan(
+      vi.mocked(deletePendingRequest).mock.invocationCallOrder[0]
+    );
+    // It is announced for the person who made the request.
     expect(announceLaunchedSession).toHaveBeenCalledWith(
       expect.anything(),
       {
         channel: "C123",
         threadTs: "111.222",
-        ackTs: "222.333",
         ownerUserId: "U123",
         session: expect.objectContaining({ sessionId: "session-1" }),
       },
-      expect.any(Function),
       "trace-1"
     );
   });
 
   it("keeps the picker as a retry control when the launch fails", async () => {
-    vi.mocked(getPendingRequest).mockResolvedValue(pendingRequest());
+    vi.mocked(getPendingRequest).mockResolvedValue(
+      pendingRequest({ unattributedPrompt: { forwardedMessages: [] } })
+    );
     // Once: clearAllMocks keeps implementations, so a persistent override would
     // leak into later tests.
     vi.mocked(startSessionAndSendPrompt).mockResolvedValueOnce(null);
@@ -441,6 +452,46 @@ describe("handleTargetSelection", () => {
     expect(updateMessage).not.toHaveBeenCalled();
     // The pending request survives too, so a retry can still resolve.
     expect(deletePendingRequest).not.toHaveBeenCalled();
+    // The launch shows the status once its plan is posted; nothing runs, so
+    // the selection takes back whatever it showed.
+    expect(startSessionAndSendPrompt).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ startingStatus, statusTitle: "Fix the deploy" })
+    );
+    expect(startingStatus.show).not.toHaveBeenCalled();
+    expect(startingStatus.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("acknowledges the original request with a reaction the reply takes back", async () => {
+    vi.mocked(getPendingRequest).mockResolvedValue(pendingRequest({ messageTs: "111.250" }));
+
+    await handleTargetSelection(selectionRequest(), makeEnv(), "trace-1", vi.fn());
+
+    expect(addWorkingReaction).toHaveBeenCalledWith(
+      expect.anything(),
+      "C123",
+      "111.250",
+      "trace-1"
+    );
+    expect(startSessionAndSendPrompt).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ messageTs: "111.250", reactionMessageTs: "111.250" })
+    );
+    expect(removeWorkingReaction).not.toHaveBeenCalled();
+  });
+
+  it("takes the reaction back when the launch fails", async () => {
+    vi.mocked(getPendingRequest).mockResolvedValue(pendingRequest({ messageTs: "111.250" }));
+    vi.mocked(startSessionAndSendPrompt).mockResolvedValueOnce(null);
+
+    await handleTargetSelection(selectionRequest(), makeEnv(), "trace-1", vi.fn());
+
+    expect(removeWorkingReaction).toHaveBeenCalledWith(
+      expect.anything(),
+      "C123",
+      "111.250",
+      "trace-1"
+    );
   });
 
   it("keeps the session when the clarification message can no longer be updated", async () => {

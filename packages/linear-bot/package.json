@@ -9,20 +9,20 @@
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src/",
-    "lint:fix": "eslint src/ --fix"
+    "lint": "oxlint -c ../../oxlint.config.ts src/",
+    "lint:fix": "oxlint -c ../../oxlint.config.ts src/ --fix"
   },
   "dependencies": {
-    "@cloudflare/workers-types": "^4.20241230.0",
+    "@cloudflare/workers-types": "^5.20261124.1",
     "@open-inspect/shared": "file:../shared",
-    "hono": "^4.13.17",
+    "hono": "^4.13.21",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^5.1.0",
     "esbuild": "^0.28.2",
-    "typescript": "^5.7.2",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.0",
-    "wrangler": "^4.160.0"
+    "wrangler": "^4.172.1"
   }
 }

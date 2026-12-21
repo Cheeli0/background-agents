@@ -9,12 +9,14 @@ import {
 } from "@open-inspect/shared/cron";
 import {
   conditionRegistry,
+  githubEventSupportsCommitStatus,
   normalizeSlackChannelConditions,
   validateTriggerConditions,
   type TriggerConfig,
 } from "@open-inspect/shared/triggers";
 import type { AutomationTriggerType } from "@open-inspect/shared/triggers";
 import {
+  DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS,
   MAX_AUTOMATION_INSTRUCTIONS_LENGTH,
   MAX_AUTOMATION_NAME_LENGTH,
   updateAutomationRequestSchema,
@@ -28,6 +30,7 @@ import {
 } from "@open-inspect/shared/harnesses";
 import {
   HarnessAdmissionError,
+  harnessErrorResponse,
   resolveHarnessSelection,
   resolveHarnessAutomationUpdate,
   validateHarnessAutomationAuth,
@@ -47,9 +50,9 @@ import {
   toProviderSelections,
 } from "../db/automation-model-provider-auth";
 import {
-  AutomationProviderSelectionError,
-  parseAndValidateAutomationProviderSelections,
-} from "../model-provider-accounts/automation-provider-selection";
+  ProviderSelectionError,
+  parseAndValidateProviderSelections,
+} from "../model-provider-accounts/provider-selections";
 import { generateId } from "../auth/crypto";
 import {
   applyIdentityEnforcement,
@@ -72,6 +75,7 @@ import type { Env } from "../types";
 import type { SqlDatabase, SqlStatement } from "../db/sql-database";
 import { ProviderAccountSelectionPolicyError } from "../model-provider-accounts/selection-policy";
 import { createLogger } from "../logger";
+import { getProviderConnections } from "../model-providers/connection-status";
 import {
   AUTOMATION_READ,
   AUTOMATION_MANAGE,
@@ -103,6 +107,41 @@ const logger = createLogger("router:automations");
 
 /** Launch retries belong to scheduled firings; zero is accepted for all trigger types. */
 const MAX_RETRIES_SCHEDULE_ONLY_ERROR = "maxRetries above 0 is only valid for schedule triggers";
+
+/**
+ * Concurrent firings belong to recurring schedules; the default is accepted for every automation.
+ * A one-shot fires once, and an event automation's events are bounded per concurrency key instead,
+ * so raising the bound there would only let manual firings overlap.
+ */
+const MAX_CONCURRENT_RUNS_RECURRING_ONLY_ERROR =
+  "maxConcurrentRuns above 1 is only valid for recurring schedule triggers";
+
+/**
+ * Cancelling a run in flight needs events that share a concurrency key, which GitHub event
+ * triggers carry (one key per pull request, issue, or workflow run). Off is accepted everywhere.
+ */
+const CANCEL_IN_PROGRESS_GITHUB_ONLY_ERROR =
+  "cancelInProgress is only valid for GitHub event triggers";
+
+function exceedsSerializedConcurrency(maxConcurrentRuns: number | undefined): boolean {
+  return (
+    maxConcurrentRuns !== undefined && maxConcurrentRuns > DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS
+  );
+}
+
+/**
+ * A commit status needs a head commit to land on, so only PR events that point at the
+ * pull request's current head may post one.
+ */
+const COMMIT_STATUS_PR_EVENTS_ONLY_ERROR =
+  "commitStatusContext is only valid for GitHub PR Opened, PR Updated and PR Ready for Review triggers";
+
+function commitStatusAllowed(
+  triggerType: AutomationTriggerType,
+  eventType: string | null | undefined
+): boolean {
+  return triggerType === "github_event" && githubEventSupportsCommitStatus(eventType);
+}
 
 async function handleCreateAutomation(
   request: Request,
@@ -215,6 +254,15 @@ async function handleCreateAutomation(
   const isSchedule = triggerType === "schedule";
 
   if (body.maxRetries && !isSchedule) return error(MAX_RETRIES_SCHEDULE_ONLY_ERROR, 400);
+  if (
+    exceedsSerializedConcurrency(body.maxConcurrentRuns) &&
+    (!isSchedule || body.scheduleOnceAt !== undefined)
+  ) {
+    return error(MAX_CONCURRENT_RUNS_RECURRING_ONLY_ERROR, 400);
+  }
+  if (body.cancelInProgress && triggerType !== "github_event") {
+    return error(CANCEL_IN_PROGRESS_GITHUB_ONLY_ERROR, 400);
+  }
 
   // Schedule-specific validation
   if (isSchedule) {
@@ -246,6 +294,9 @@ async function handleCreateAutomation(
 
   const eventTypeError = getTriggerEventTypeError(triggerType, body.eventType);
   if (eventTypeError) return error(eventTypeError, 400);
+  if (body.commitStatusContext && !commitStatusAllowed(triggerType, body.eventType)) {
+    return error(COMMIT_STATUS_PR_EVENTS_ONLY_ERROR, 400);
+  }
   const triggerOptionsError = getTriggerOptionsError(triggerType, body.triggerConfig);
   if (triggerOptionsError) return error(triggerOptionsError, 400);
 
@@ -292,9 +343,10 @@ async function handleCreateAutomation(
       harness,
       model: body.model,
       reasoningEffort: body.reasoningEffort,
+      providerConnections: await getProviderConnections(ctx.db, env),
     });
   } catch (cause) {
-    if (cause instanceof HarnessAdmissionError) return error(cause.message, cause.status);
+    if (cause instanceof HarnessAdmissionError) return harnessErrorResponse(cause);
     throw cause;
   }
   const { model, reasoningEffort } = harnessSelection;
@@ -317,12 +369,12 @@ async function handleCreateAutomation(
 
   let providerSelections: ModelProviderSelections;
   try {
-    providerSelections = await parseAndValidateAutomationProviderSelections(
+    providerSelections = await parseAndValidateProviderSelections(
       ctx.db,
       selectHarnessProviderSelections(harness, body.providerSelections ?? {})
     );
   } catch (e) {
-    if (e instanceof AutomationProviderSelectionError) return error(e.message, 400);
+    if (e instanceof ProviderSelectionError) return error(e.message, 400);
     if (e instanceof ProviderAccountSelectionPolicyError) return error(e.message, e.status);
     throw e;
   }
@@ -337,10 +389,8 @@ async function handleCreateAutomation(
   try {
     await validateHarnessAutomationAuth(ctx.db, harness, model, providerSelections);
   } catch (cause) {
-    if (
-      cause instanceof HarnessAdmissionError ||
-      cause instanceof ProviderAccountSelectionPolicyError
-    )
+    if (cause instanceof HarnessAdmissionError) return harnessErrorResponse(cause);
+    if (cause instanceof ProviderAccountSelectionPolicyError)
       return error(cause.message, cause.status);
     throw cause;
   }
@@ -389,6 +439,10 @@ async function handleCreateAutomation(
     next_run_at: nextRunAt,
     consecutive_failures: 0,
     max_retries: body.maxRetries ?? 0,
+    sandbox_timeout_ms: body.sandboxTimeoutMs ?? null,
+    max_concurrent_runs: body.maxConcurrentRuns ?? DEFAULT_AUTOMATION_MAX_CONCURRENT_RUNS,
+    cancel_in_progress: body.cancelInProgress ? 1 : 0,
+    commit_status_context: body.commitStatusContext ?? null,
     created_by: enforced.participantUserId,
     user_id: resolvedUserId,
     created_at: now,
@@ -510,11 +564,20 @@ async function handleUpdateAutomation(
   if (body.maxRetries && existingTriggerType !== "schedule") {
     return error(MAX_RETRIES_SCHEDULE_ONLY_ERROR, 400);
   }
+  if (
+    exceedsSerializedConcurrency(body.maxConcurrentRuns) &&
+    (existingTriggerType !== "schedule" || existing.schedule_once_at != null)
+  ) {
+    return error(MAX_CONCURRENT_RUNS_RECURRING_ONLY_ERROR, 400);
+  }
+  if (body.cancelInProgress && existingTriggerType !== "github_event") {
+    return error(CANCEL_IN_PROGRESS_GITHUB_ONLY_ERROR, 400);
+  }
 
   let replacementProviderSelections: ModelProviderSelections | null = null;
   if (body.providerSelections !== undefined) {
     try {
-      replacementProviderSelections = await parseAndValidateAutomationProviderSelections(
+      replacementProviderSelections = await parseAndValidateProviderSelections(
         ctx.db,
         selectHarnessProviderSelections(
           getValidHarnessOrDefault(body.harness ?? existing.harness),
@@ -522,7 +585,7 @@ async function handleUpdateAutomation(
         )
       );
     } catch (e) {
-      if (e instanceof AutomationProviderSelectionError) return error(e.message, 400);
+      if (e instanceof ProviderSelectionError) return error(e.message, 400);
       if (e instanceof ProviderAccountSelectionPolicyError) return error(e.message, e.status);
       throw e;
     }
@@ -610,6 +673,9 @@ async function handleUpdateAutomation(
         model: body.model,
         reasoningEffort: body.reasoningEffort,
         executionChanged,
+        providerConnections: executionChanged
+          ? await getProviderConnections(ctx.db, env)
+          : undefined,
       }
     );
     if (executionChanged)
@@ -620,10 +686,8 @@ async function handleUpdateAutomation(
         nextProviderSelections ?? {}
       );
   } catch (cause) {
-    if (
-      cause instanceof HarnessAdmissionError ||
-      cause instanceof ProviderAccountSelectionPolicyError
-    )
+    if (cause instanceof HarnessAdmissionError) return harnessErrorResponse(cause);
+    if (cause instanceof ProviderAccountSelectionPolicyError)
       return error(cause.message, cause.status);
     throw cause;
   }
@@ -653,6 +717,17 @@ async function handleUpdateAutomation(
   }
   if (body.scheduleTz !== undefined) updateFields.schedule_tz = body.scheduleTz;
   if (body.maxRetries !== undefined) updateFields.max_retries = body.maxRetries;
+  // Runs already launched keep the budget their session was created with; null
+  // clears the override back to inheriting.
+  if (body.sandboxTimeoutMs !== undefined) {
+    updateFields.sandbox_timeout_ms = body.sandboxTimeoutMs;
+  }
+  if (body.maxConcurrentRuns !== undefined) {
+    updateFields.max_concurrent_runs = body.maxConcurrentRuns;
+  }
+  if (body.cancelInProgress !== undefined) {
+    updateFields.cancel_in_progress = body.cancelInProgress ? 1 : 0;
+  }
   if (body.harness !== undefined) updateFields.harness = nextHarness;
   if (body.model !== undefined) updateFields.model = nextModel;
   // A harness switch can invalidate the stored effort just like a model change.
@@ -771,6 +846,21 @@ async function handleUpdateAutomation(
     body.eventType !== undefined ? body.eventType : (existing.event_type ?? undefined);
   const eventTypeError = getTriggerEventTypeError(existingTriggerType, effectiveEventType);
   if (eventTypeError) return error(eventTypeError, 400);
+  // Judged against the context the automation will have after this write, so moving a
+  // reporting automation to an event without a head commit has to clear it too.
+  const effectiveCommitStatusContext =
+    body.commitStatusContext !== undefined
+      ? body.commitStatusContext
+      : (existing.commit_status_context ?? null);
+  if (
+    effectiveCommitStatusContext &&
+    !commitStatusAllowed(existingTriggerType, effectiveEventType)
+  ) {
+    return error(COMMIT_STATUS_PR_EVENTS_ONLY_ERROR, 400);
+  }
+  if (body.commitStatusContext !== undefined) {
+    updateFields.commit_status_context = body.commitStatusContext;
+  }
   const triggerOptionsError = getTriggerOptionsError(existingTriggerType, body.triggerConfig);
   if (triggerOptionsError) return error(triggerOptionsError, 400);
 

@@ -35,10 +35,20 @@ App or deploying the bot worker, start with
 | Post back to GitHub       | Submit a PR review, reply to a review thread, or post a PR summary comment |
 | Customize behavior        | Set repository scope, trigger users, models, and custom instructions       |
 
-Open-Inspect does not use GitHub slash commands today. To start a review, use auto-review or an
-`@mention` comment. On a PR the bot has already reviewed, GitHub's re-request button on that
+To start a review, use auto-review, request a review from the bot, or post a review command as a PR
+conversation comment: `/oi-review`, or a mention of the bot followed by `review` (for example
+`@my-app[bot] review`). On a PR the bot has already reviewed, GitHub's re-request button on that
 reviewer also starts a fresh review; with a [separate reviewer App](#optional-separate-reviewer-app)
 the button names the reviewer App, and both logins are accepted.
+
+A review command starts the same review a review request does, under the same trigger-user and team
+checks, and replaces an in-flight review of the PR. It exists because GitHub's API cannot request a
+review from a GitHub App, so an automation or agent that pushes a fix has no other way to ask for a
+fresh review. `/oi-review` needs no mention, which GitHub does not autocomplete for an App's bot
+login. The command must be the whole comment, and it only triggers the review: its text is not
+passed to the agent. A comment with anything else in it is not a command: with a mention, it is an
+ordinary `@mention` request, including `review` followed by more words; without one, the bot ignores
+it.
 
 ---
 
@@ -71,6 +81,40 @@ follow-up after a draft becomes ready, mention the bot in a PR comment.
 The agent can submit a general review comment, approve the PR, request changes, or add inline review
 comments when useful.
 
+### Review Status
+
+A review request or auto-review also writes an `open-inspect/review` commit status on the PR's head
+commit, linked to the review's session:
+
+| State     | When                                                                                     |
+| --------- | ---------------------------------------------------------------------------------------- |
+| `pending` | The review's session exists and its prompt is about to be sent                           |
+| `success` | The review's turn completed, whatever the review concluded                               |
+| `failure` | The turn did not finish (sandbox lost, timed out, cancelled) or the prompt never arrived |
+
+The GitHub bot writes `pending` with the main App's token and hands the head commit to the control
+plane with the review prompt; the control plane replaces it when the prompt ends. `success` means
+the agent's turn ended, not that a review was published. The status is fixed at the head commit the
+review was triggered on: a later push leaves the new head without one until its own review.
+
+When a newer review of the same PR replaces an earlier one on the same head, the earlier review's
+completion leaves the newer review's status alone. GitHub statuses have no compare-and-swap, so two
+reviews of the same head that race within moments can still leave a transient wrong state, which the
+surviving review's completion corrects.
+
+The status needs the App's **Commit statuses: Read & write** permission and the GitHub bot's
+`WEB_APP_URL` (the Cloudflare deploy sets it). Without either, reviews run without a status; a
+missing permission costs one refused write per review and is never retried. Branch protection can
+require the `open-inspect/review` context. `@mention` sessions and GitHub Event automations write no
+review status.
+
+When a review request or auto-review starts a new review session, Open-Inspect attempts to cancel
+the previous review session for that PR. Cancellation is best effort, so both reviews can run for a
+while: the older session may finish a turn it had already started, and if the cancel fails the new
+review still runs, the older session is refused any further review prompt from the bot, and the
+cancel is retried when the PR's next review starts. `@mention` sessions are independent of reviews
+and are never cancelled this way.
+
 An explicitly allowed App bot can trigger review of its own PR. By default, that self-review can
 only comment, not approve or request changes: GitHub does not allow a PR author to approve their own
 PR. An optional separate reviewer App lets the review approve those PRs instead. Reviews of PRs
@@ -89,15 +133,16 @@ mandatory Metadata read permission). Disable its webhooks and install it on the 
 want reviewed. The main App continues to receive webhook events and handle other GitHub operations;
 the second App is only the review-submission identity.
 
-Set all four Terraform values together, or leave all four empty:
+Set all four Cloudflare deploy settings together, or leave all four empty (in `deploy.env` or the
+GitHub Environment; see `scripts/cloudflare-deploy/deploy.env.example`):
 
-- `github_reviewer_app_id`: the second App's ID
-- `github_reviewer_app_private_key`: its private key in PKCS#8 PEM format
-- `github_reviewer_app_installation_id`: its installation ID
-- `github_reviewer_username`: its exact bot login, such as `my-reviewer[bot]`
+- `GH_REVIEWER_APP_ID`: the second App's ID
+- `GH_REVIEWER_APP_PRIVATE_KEY`: its private key in PKCS#8 PEM format
+- `GH_REVIEWER_APP_INSTALLATION_ID`: its installation ID
+- `GH_REVIEWER_USERNAME`: its exact bot login, such as `my-reviewer[bot]`
 
-The three credentials are control-plane bindings (`GITHUB_REVIEWER_APP_*`); the login is a GitHub
-bot binding (`GITHUB_REVIEWER_USERNAME`). For non-Terraform deployments, configure the same four
+The deploy binds the three credentials to the control plane (`GITHUB_REVIEWER_APP_*`) and the login
+to the GitHub bot (`GITHUB_REVIEWER_USERNAME`). For other deployments, configure the same four
 values on their respective services. A login without all three credentials stops every review, while
 credentials without the login leave reviews on the main App's identity.
 
@@ -127,13 +172,14 @@ Before enabling a reviewer App, consider two consequences:
 - **App-authored PRs are still gated by trigger users.** Auto-review runs on a PR's `opened` event,
   whose sender, for a PR the main App opened, is the App's bot login, and the trigger-user gate
   applies to that login as to any other sender: with an allowlist, the PR is auto-reviewed only when
-  the App's bot login is in `allowedTriggerUsers`; without one, the login must pass the same
-  write-permission check as any other sender. A review request on such a PR from a user who passes
-  the gate still starts a review, and with a reviewer App configured that review can approve. To
-  keep App-authored PRs from being approved, keep the App's login out of `allowedTriggerUsers` and
-  do not request reviews on them, or leave the reviewer App unconfigured (the main App's reviews of
-  its own PRs then submit `COMMENT`). Adding a reviewer App does not change which PRs are reviewed,
-  only which identity submits the review.
+  the App's bot login is in `allowedTriggerUsers`; without one, only when it is in
+  `additionalTriggerUsers`. The write-permission check never admits an App: an App is not a
+  repository collaborator, so GitHub reports its permission as `none`. A review request on such a PR
+  from a user who passes the gate still starts a review, and with a reviewer App configured that
+  review can approve. To keep App-authored PRs from being approved, leave the App's login out of
+  both lists and do not request reviews on them, or leave the reviewer App unconfigured (the main
+  App's reviews of its own PRs then submit `COMMENT`). Adding a reviewer App does not change which
+  PRs are reviewed, only which identity submits the review.
 
 ---
 
@@ -256,6 +302,7 @@ Open the web app and go to **Settings > Integrations > GitHub** to configure the
 | Auto-review new PRs      | Whether new non-draft PRs should be reviewed automatically                            |
 | Repository Scope         | Whether the bot responds in all accessible repositories or only selected repositories |
 | Allowed Trigger Users    | Who can trigger the bot from GitHub                                                   |
+| Additional trigger users | Logins allowed on top of **All users with write access**, such as a GitHub App's bot  |
 
 If no GitHub Bot settings are configured, Open-Inspect uses permissive defaults: all repositories
 available to the GitHub App are in scope, auto-review is enabled, and users with write, maintain, or
@@ -264,6 +311,14 @@ admin access to the repository can trigger the bot.
 If repository scope is set to **Selected repositories** and no repositories are selected, direct
 GitHub Bot workflows are disabled. If **Only specific users** is selected and the user list is
 empty, no one can trigger direct bot workflows for that scope.
+
+With **All users with write access**, the bot asks GitHub for the sender's collaborator permission.
+That check never admits a GitHub App, whose bot login has no collaborator role, so list such logins
+under additional trigger users (`additionalTriggerUsers`). A listed login skips the permission check
+for the trigger repository and for the other repositories of an environment session, as an **Only
+specific users** entry does. The list is ignored while **Only specific users** is selected, because
+that list is complete. It is set in the global settings; a repository override set through the API
+is kept when the repository's other overrides are saved.
 
 These settings do not gate GitHub event automations. Automations are matched separately by their
 repository, event type, enabled state, and trigger conditions. A pull request that an automation
@@ -411,10 +466,23 @@ Important limitations:
 
 ## Troubleshooting
 
+### Webhook events never arrive, or Autofix ignores reviews
+
+Run **Check App configuration** under **Settings > Integrations > GitHub**. It compares the App's
+installation with the events and permissions the features you use need, and lists what is missing. A
+missing `pull_request_review` subscription is the usual reason Autofix never sees a review, such as
+one from Copilot, because GitHub then sends no review webhook at all. The check also flags a
+suspended or missing installation, an unset webhook URL, failing recent webhook deliveries, and
+credentials that GitHub rejects.
+
+Autofix **Exact third-party review bots** entries must equal the login GitHub's REST API reports,
+which ends in `[bot]` for an App, for example `copilot-pull-request-reviewer[bot]`, not `copilot`.
+The check warns about entries that cannot match.
+
 ### The bot does not respond to a PR
 
 Check that the GitHub App is installed on the repository and that the GitHub Bot worker is enabled.
-Then confirm the webhook URL, webhook secret, subscribed events, and `github_bot_username` in
+Then confirm the webhook URL, webhook secret, subscribed events, and `GH_BOT_USERNAME` in
 [Complete GitHub Bot Setup](../GETTING_STARTED.md#github-bot-optional).
 
 Also check **Settings > Integrations > GitHub**. For direct GitHub Bot workflows, the repository may
@@ -425,7 +493,8 @@ list.
 
 The deprecated workspace auto-review only runs for newly opened, non-draft PRs. It is skipped for
 draft PRs, disabled repositories, and users who are not allowed to trigger the bot. An App-authored
-PR needs the App bot login explicitly allowed, and its bot account must already be known to
+PR needs the App bot login explicitly allowed (under **Only specific users**, or as an additional
+trigger user with **All users with write access**), and its bot account must already be known to
 Open-Inspect unless unsafe allow-all is in effect; its self-review can only comment unless a
 separate reviewer App submits it.
 

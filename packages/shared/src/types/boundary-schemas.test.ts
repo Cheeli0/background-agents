@@ -3,7 +3,7 @@ import {
   automationRepositoriesInputSchema,
   automationRepositoryInputSchema,
   clientMessageSchema,
-  MAX_AUTOMATION_REPOSITORIES,
+  MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES,
   normalizeOptionalRepositoryPair,
   repositoryPairInputSchema,
   RepositoryPairValidationError,
@@ -1529,20 +1529,26 @@ describe("automation repository schemas", () => {
       ).toBe(true);
     });
 
-    it("rejects more than MAX_AUTOMATION_REPOSITORIES entries", () => {
-      const repositories = Array.from({ length: MAX_AUTOMATION_REPOSITORIES + 1 }, (_, i) => ({
-        repoOwner: "acme",
-        repoName: `repo-${i}`,
-      }));
+    it("rejects more than MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES entries", () => {
+      const repositories = Array.from(
+        { length: MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES + 1 },
+        (_, i) => ({
+          repoOwner: "acme",
+          repoName: `repo-${i}`,
+        })
+      );
 
       expect(automationRepositoriesInputSchema.safeParse(repositories).success).toBe(false);
     });
 
-    it("accepts exactly MAX_AUTOMATION_REPOSITORIES entries", () => {
-      const repositories = Array.from({ length: MAX_AUTOMATION_REPOSITORIES }, (_, i) => ({
-        repoOwner: "acme",
-        repoName: `repo-${i}`,
-      }));
+    it("accepts exactly MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES entries", () => {
+      const repositories = Array.from(
+        { length: MAX_GITHUB_EVENT_AUTOMATION_REPOSITORIES },
+        (_, i) => ({
+          repoOwner: "acme",
+          repoName: `repo-${i}`,
+        })
+      );
 
       expect(automationRepositoriesInputSchema.safeParse(repositories).success).toBe(true);
     });

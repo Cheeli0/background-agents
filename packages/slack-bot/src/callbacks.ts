@@ -23,11 +23,8 @@ import {
   markThreadClosureNoticeSent,
   THREAD_CLOSED_MESSAGE,
 } from "./sessions/thread-session-store";
-import {
-  ASSISTANT_WORKING_STATUS,
-  formatToolStatus,
-  setAssistantThreadStatusBestEffort,
-} from "./activity-status";
+import { setAgentSessionStatusBestEffort } from "./activity-status";
+import { updateTurnProgress } from "./progress/progress-message";
 
 const log = createLogger("callback");
 
@@ -67,6 +64,8 @@ const completionCallbackSchema = z.looseObject({
 
 const toolCallCallbackSchema = z.looseObject({
   sessionId: z.string(),
+  /** The turn the call belongs to; older control planes omit it and get no progress message. */
+  messageId: z.string().min(1).optional(),
   tool: z.string(),
   args: z.record(z.string(), z.unknown()),
   callId: z.string(),
@@ -277,6 +276,11 @@ callbacksRouter.post("/thread_closed", async (c) => {
     await closeThreadSession(c.env, channel, threadTs, valid.sessionId);
     const mapping = await lookupThreadSession(c.env, channel, threadTs);
     if (mapping && mapping.sessionId !== valid.sessionId) return c.json({ ok: true });
+    await setAgentSessionStatusBestEffort(c.env, channel, threadTs, "closed", {
+      event: "closed",
+      traceId,
+      sessionId: valid.sessionId,
+    });
     if (await isThreadClosureNoticeSent(c.env, channel, threadTs, valid.sessionId)) {
       return c.json({ ok: true });
     }
@@ -400,13 +404,17 @@ callbacksRouter.post("/activity", async (c) => {
   }
 
   // Completion waits for this acknowledgement before delivering the final reply.
-  await setAssistantThreadStatusBestEffort(
-    c.env,
-    valid.context.channel,
-    valid.context.threadTs,
-    ASSISTANT_WORKING_STATUS,
-    { event: "refresh", traceId, sessionId: valid.sessionId }
-  );
+  // Automation threads carry no status: a write would create a Slack session
+  // that no completion ever moves out of `processing`.
+  if (!valid.context.automationId) {
+    await setAgentSessionStatusBestEffort(
+      c.env,
+      valid.context.channel,
+      valid.context.threadTs,
+      "processing",
+      { event: "refresh", traceId, sessionId: valid.sessionId }
+    );
+  }
 
   log.info("http.request", {
     trace_id: traceId,
@@ -575,14 +583,16 @@ async function handleToolCallCallback(
     thread_ts: context.threadTs,
   };
 
-  const status = formatToolStatus(payload.tool, payload.args);
-  await setAssistantThreadStatusBestEffort(env, context.channel, context.threadTs, status, {
-    event: "tool_call",
-    traceId,
-    sessionId: payload.sessionId,
-    tool: payload.tool,
-    callId: payload.callId,
-  });
+  // An automation thread's run may decide to post nothing, so it gets no plan.
+  if (payload.messageId && !context.automationId) {
+    await updateTurnProgress(env, {
+      sessionId: payload.sessionId,
+      messageId: payload.messageId,
+      channel: context.channel,
+      threadTs: context.threadTs,
+      traceId,
+    });
+  }
 
   log.info("callback.tool_call", {
     ...base,

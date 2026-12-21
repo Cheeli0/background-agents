@@ -208,4 +208,23 @@ describe("session timeline Autofix feedback", () => {
       screen.getByRole("button", { name: "Collapse review comment on src/retry.ts L42 · RIGHT" })
     ).toHaveAttribute("aria-expanded", "true");
   });
+
+  it("expands each feedback card of a batched turn on its own", async () => {
+    const longBody = Array.from({ length: 20 }, (_, line) => `Line ${line}`).join("\n");
+    const first = { ...review, url: `${review.url}1`, body: longBody, comments: [] };
+    const second = { ...review, url: `${review.url}2`, body: longBody, comments: [] };
+    // A batched turn: two feedback cards under the lead's message id, stamped 1 ms apart.
+    const events: SandboxEvent[] = [
+      autofixEvent(first),
+      { ...autofixEvent(second), timestamp: 1.001 },
+    ];
+    render(<SessionTimeline {...timelineProps} events={events} />);
+
+    const buttons = screen.getAllByRole("button", { name: "Show complete review" });
+    expect(buttons).toHaveLength(2);
+    await userEvent.click(buttons[0]);
+
+    expect(screen.getAllByRole("button", { name: "Show less" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Show complete review" })).toHaveLength(1);
+  });
 });

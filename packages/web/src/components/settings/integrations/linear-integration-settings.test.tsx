@@ -6,9 +6,11 @@ import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  IntegrationConfigurationStatus,
   LinearBotSettings,
   LinearGlobalConfig,
 } from "@open-inspect/shared/types/integrations";
+import type { ProviderConnection } from "@open-inspect/shared/model-providers";
 import type { ModelCategory } from "@open-inspect/shared/models";
 import type { EnrichedRepository } from "@open-inspect/shared/types/repository-catalog";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
@@ -16,27 +18,35 @@ import { LinearIntegrationSettings } from "./linear-integration-settings";
 
 expect.extend(matchers);
 
-const { authorization, modelOptions, useSWRMock, mutateMock, toastSuccess, toastError } =
-  vi.hoisted(() => ({
-    authorization: { canManageGlobal: true },
-    modelOptions: [
-      {
-        category: "Anthropic",
-        models: [{ id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5", description: "" }],
-      },
-      {
-        category: "OpenAI",
-        models: [
-          { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", description: "" },
-          { id: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra", description: "" },
-        ],
-      },
-    ] satisfies ModelCategory[],
-    useSWRMock: vi.fn(),
-    mutateMock: vi.fn(),
-    toastSuccess: vi.fn(),
-    toastError: vi.fn(),
-  }));
+const {
+  authorization,
+  modelState,
+  modelOptions,
+  useSWRMock,
+  mutateMock,
+  toastSuccess,
+  toastError,
+} = vi.hoisted(() => ({
+  authorization: { canManageGlobal: true },
+  modelState: { providerConnections: undefined as ProviderConnection[] | undefined },
+  modelOptions: [
+    {
+      category: "Anthropic",
+      models: [{ id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5", description: "" }],
+    },
+    {
+      category: "OpenAI",
+      models: [
+        { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", description: "" },
+        { id: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra", description: "" },
+      ],
+    },
+  ] satisfies ModelCategory[],
+  useSWRMock: vi.fn(),
+  mutateMock: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+}));
 
 vi.mock("@/hooks/use-current-user-authorization", () => ({
   useCurrentUserAuthorization: () => ({
@@ -45,8 +55,18 @@ vi.mock("@/hooks/use-current-user-authorization", () => ({
   }),
 }));
 vi.mock("@/hooks/use-enabled-models", () => ({
-  useEnabledModels: () => ({ enabledModelOptions: modelOptions }),
+  useEnabledModels: () => ({
+    enabledModelOptions: modelOptions,
+    providerConnections: modelState.providerConnections,
+  }),
 }));
+vi.mock("@/hooks/use-provider-accounts", () => ({
+  useProviderAccounts: () => ({ accounts: [], defaults: [], loading: false }),
+}));
+vi.mock("@/hooks/use-model-providers", () => ({
+  useModelProviders: () => ({ providers: [], loading: false }),
+}));
+
 vi.mock("@/lib/browser-api-fetch", () => ({ browserApiFetch: vi.fn() }));
 vi.mock("swr", () => ({ default: useSWRMock, mutate: mutateMock }));
 vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError } }));
@@ -54,15 +74,68 @@ vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError } }
 const globalKey = "/api/integration-settings/linear";
 const repoKey = "/api/integration-settings/linear/repos";
 
+/** The cache value a `mutate(key, updater)` call seeds, applied to the current SWR data. */
+function seeded(key: string, update: unknown) {
+  const current = (useSWRMock.getMockImplementation()?.(key) as { data?: unknown } | undefined)
+    ?.data;
+  return (typeof update === "function" ? update(current) : update) as {
+    settings: LinearGlobalConfig | null;
+    status?: IntegrationConfigurationStatus;
+  };
+}
+
+/** What the latest global-settings `mutate` call seeded, or undefined before one. */
+function lastSeeded(key: string) {
+  const call = mutateMock.mock.calls.filter(([calledKey]) => calledKey === key).at(-1);
+  return call && seeded(call[0] as string, call[1]);
+}
+
+/** The classification model setupSWR adds to saved global settings unless told otherwise. */
+const CLASSIFIER_MODEL = "anthropic/claude-haiku-4-5";
+
+function withClassifier(
+  settings: LinearGlobalConfig | null,
+  classificationModel: string | null = CLASSIFIER_MODEL
+): LinearGlobalConfig | null {
+  if (!settings || !classificationModel || settings.defaults?.classificationModel) return settings;
+  return { ...settings, defaults: { classificationModel, ...settings.defaults } };
+}
+
+function getClassificationModelPicker() {
+  return screen.getByRole("combobox", { name: /^Classification model / });
+}
+
+async function chooseClassificationModel(
+  user: ReturnType<typeof userEvent.setup>,
+  name = "Claude Haiku 4.5"
+) {
+  await user.click(getClassificationModelPicker());
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await user.click(
+    await within(await screen.findByRole("listbox")).findByRole("option", {
+      name: new RegExp(`^${escaped}`),
+    })
+  );
+}
+
 function setupSWR(opts: {
   settings?: LinearGlobalConfig | null;
+  /** Added to non-null global defaults; null leaves them without one (a pre-upgrade row). */
+  classificationModel?: string | null;
+  status?: IntegrationConfigurationStatus;
   overrides?: { repo: string; settings: LinearBotSettings }[];
   availableRepos?: EnrichedRepository[];
 }) {
   useSWRMock.mockImplementation((key: string) => {
     if (key === globalKey) {
       return {
-        data: opts.settings === undefined ? undefined : { settings: opts.settings },
+        data:
+          opts.settings === undefined
+            ? undefined
+            : {
+                settings: withClassifier(opts.settings, opts.classificationModel),
+                status: opts.status,
+              },
         isLoading: false,
       };
     }
@@ -76,6 +149,7 @@ function setupSWR(opts: {
 beforeEach(() => {
   vi.resetAllMocks();
   authorization.canManageGlobal = true;
+  modelState.providerConnections = undefined;
 });
 afterEach(cleanup);
 
@@ -150,6 +224,7 @@ describe("LinearIntegrationSettings repository scope", () => {
 
     render(<LinearIntegrationSettings />);
 
+    await chooseClassificationModel(user);
     await user.click(screen.getByRole("radio", { name: /Selected repositories/ }));
     await user.click(screen.getByRole("checkbox", { name: "Group/Subgroup/Repository" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -218,6 +293,7 @@ describe("LinearIntegrationSettings unbound policy", () => {
     const user = userEvent.setup();
     setupSWR({ settings: null });
     const view = render(<LinearIntegrationSettings />);
+    await chooseClassificationModel(user);
     const policy = screen.getByRole("combobox", { name: "Unbound Linear teams" });
     await user.click(policy);
     await user.click(await screen.findByRole("option", { name: "Reject requests until bound" }));
@@ -231,8 +307,8 @@ describe("LinearIntegrationSettings unbound policy", () => {
         finish = resolve;
       })
     );
-    mutateMock.mockImplementation((_key: string, data: { settings: LinearGlobalConfig }) => {
-      setupSWR({ settings: data.settings });
+    mutateMock.mockImplementation((key: string, update: unknown) => {
+      setupSWR({ settings: seeded(key, update).settings });
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(policy).toBeDisabled();
@@ -244,6 +320,7 @@ describe("LinearIntegrationSettings unbound policy", () => {
     const saved = {
       settings: {
         defaults: {
+          classificationModel: CLASSIFIER_MODEL,
           allowUserPreferenceOverride: true,
           allowLabelModelOverride: true,
           emitToolProgressActivities: true,
@@ -257,19 +334,19 @@ describe("LinearIntegrationSettings unbound policy", () => {
       body: JSON.stringify(saved),
     });
     await act(async () => finish(Response.json({ ok: true })));
-    await waitFor(() => expect(mutateMock).toHaveBeenCalledWith(globalKey, saved));
+    await waitFor(() => expect(lastSeeded(globalKey)).toEqual(saved));
     view.rerender(<LinearIntegrationSettings />);
     expect(policy).toHaveTextContent("Reject requests until bound");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(toastSuccess).toHaveBeenCalledWith("Settings saved.");
   });
 
-  it("deletes global settings on reset and restores the shared policy default", async () => {
+  it("deletes global settings on reset without a saved classification model", async () => {
     const user = userEvent.setup();
-    setupSWR({ settings: { defaults: { unboundChannels: "reject" } } });
+    setupSWR({ settings: { defaults: { unboundChannels: "reject" } }, classificationModel: null });
     vi.mocked(browserApiFetch).mockResolvedValueOnce(new Response(null, { status: 204 }));
-    mutateMock.mockImplementation((_key: string, data: { settings: null }) => {
-      setupSWR({ settings: data.settings });
+    mutateMock.mockImplementation((key: string, update: unknown) => {
+      setupSWR({ settings: seeded(key, update).settings });
     });
     const view = render(<LinearIntegrationSettings />);
     expect(screen.getByRole("combobox", { name: "Unbound Linear teams" })).toHaveTextContent(
@@ -277,7 +354,7 @@ describe("LinearIntegrationSettings unbound policy", () => {
     );
     await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
     await user.click(screen.getByRole("button", { name: "Reset" }));
-    await waitFor(() => expect(mutateMock).toHaveBeenCalledWith(globalKey, { settings: null }));
+    await waitFor(() => expect(lastSeeded(globalKey)).toEqual({ settings: null }));
     view.rerender(<LinearIntegrationSettings />);
     expect(browserApiFetch).toHaveBeenCalledWith(globalKey, { method: "DELETE" });
     expect(screen.getByRole("combobox", { name: "Unbound Linear teams" })).toHaveTextContent(
@@ -415,6 +492,99 @@ describe("LinearIntegrationSettings harness", () => {
     expect(body.settings.defaults).not.toHaveProperty("reasoningEffort");
   });
 
+  it("saves global pins, dropping one the new harness does not run", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      settings: {
+        defaults: {
+          providerSelections: { openai: { mode: "api_key" }, anthropic: { mode: "api_key" } },
+        },
+      },
+    });
+    vi.mocked(browserApiFetch).mockResolvedValue(Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+
+    // Unrelated edit on OpenCode: both pins are kept.
+    await user.click(screen.getByRole("checkbox", { name: "Allow user model preferences" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(1));
+    expect(
+      JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body)).settings.defaults
+        .providerSelections
+    ).toEqual({ openai: { mode: "api_key" }, anthropic: { mode: "api_key" } });
+
+    // Claude Agent does not run OpenAI, so that pin is not saved.
+    await user.click(screen.getByRole("combobox", { name: "Agent harness" }));
+    await user.click(await screen.findByRole("option", { name: "Claude Agent" }));
+    await user.click(screen.getByRole("combobox", { name: "Default model" }));
+    await user.click(await screen.findByRole("option", { name: "Claude Sonnet 5.5" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(2));
+    expect(
+      JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[1][1]?.body)).settings.defaults
+        .providerSelections
+    ).toEqual({ anthropic: { mode: "api_key" } });
+  });
+
+  it("keeps an API-key pin for the classifier's provider on Codex and drops a subscription pin", async () => {
+    const user = userEvent.setup();
+    const keyPin = { mode: "api_key" as const, accountId: "k".repeat(32) };
+    setupSWR({
+      settings: {
+        defaults: {
+          harness: "codex",
+          model: "openai/gpt-6.2-sol",
+          providerSelections: { anthropic: keyPin },
+        },
+      },
+    });
+    vi.mocked(browserApiFetch).mockImplementation(async () => Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+    expect(screen.getByText(/Used for classification only/)).toBeVisible();
+
+    const savedPins = (call: number) =>
+      JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[call][1]?.body)).settings.defaults
+        .providerSelections;
+
+    await user.click(screen.getByRole("checkbox", { name: "Allow user model preferences" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(1));
+    expect(savedPins(0)).toEqual({ anthropic: keyPin });
+
+    const harness = screen.getByRole("combobox", { name: "Agent harness" });
+    await user.click(harness);
+    await user.click(await screen.findByRole("option", { name: "OpenCode" }));
+    await user.click(harness);
+    await user.click(await screen.findByRole("option", { name: "Codex" }));
+    await user.click(screen.getByRole("checkbox", { name: "Allow user model preferences" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(2));
+    expect(savedPins(1)).toEqual({ anthropic: keyPin });
+  });
+
+  it("drops a subscription pin for the classifier's provider on Codex", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      settings: {
+        defaults: {
+          harness: "codex",
+          model: "openai/gpt-6.2-sol",
+          providerSelections: {
+            anthropic: { mode: "provider_account", accountId: "a".repeat(32) },
+          },
+        },
+      },
+    });
+    vi.mocked(browserApiFetch).mockResolvedValueOnce(Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+
+    await user.click(screen.getByRole("checkbox", { name: "Allow user model preferences" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(1));
+    const body = JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body));
+    expect(body.settings.defaults).not.toHaveProperty("providerSelections");
+  });
+
   it("offers Codex reasoning efforts for global defaults", async () => {
     const user = userEvent.setup();
     setupSWR({
@@ -458,6 +628,34 @@ describe("LinearIntegrationSettings harness", () => {
     await waitFor(() => expect(mutateMock).toHaveBeenCalledWith(repoKey));
     const body = JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body));
     expect(body.settings).toMatchObject({ harness: "opencode", model: "openai/gpt-6.2-sol" });
+  });
+
+  it("sends repo selections only when overriding, and reloads a stored {} as an override", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      settings: { defaults: {} },
+      overrides: [{ repo: "acme/web", settings: { providerSelections: {} } }],
+    });
+    vi.mocked(browserApiFetch).mockResolvedValue(Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+    const row = screen.getByText("acme/web").parentElement!;
+    const auth = within(row).getByRole("combobox", { name: "Authentication" });
+    expect(auth).toHaveTextContent("Override authentication");
+
+    await user.click(within(row).getByRole("checkbox", { name: "Tool updates" }));
+    await user.click(within(row).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(1));
+    expect(
+      JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body)).settings
+    ).toMatchObject({ providerSelections: {} });
+
+    await user.click(auth);
+    await user.click(await screen.findByRole("option", { name: "Use global authentication" }));
+    await user.click(within(row).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(2));
+    expect(
+      JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[1][1]?.body)).settings
+    ).not.toHaveProperty("providerSelections");
   });
 
   it.each([undefined, "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"])(
@@ -731,5 +929,250 @@ describe("LinearIntegrationSettings harness", () => {
     const repoBody = JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[1][1]?.body));
     expect(repoBody.settings).toMatchObject({ harness: "opencode" });
     expect(repoBody.settings).not.toHaveProperty("model");
+  });
+});
+
+describe("LinearIntegrationSettings classification model", () => {
+  async function classifierOptionNames(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(getClassificationModelPicker());
+    const names = within(screen.getByRole("listbox"))
+      .getAllByRole("option")
+      .map((option) => option.querySelector("span")?.textContent ?? option.textContent);
+    await user.keyboard("{Escape}");
+    return names;
+  }
+
+  it("offers only API-key providers and explains a subscription-only provider", async () => {
+    const user = userEvent.setup();
+    modelState.providerConnections = [
+      { id: "anthropic", apiKey: false, subscription: true },
+      { id: "openai", apiKey: true, subscription: false },
+    ];
+    setupSWR({ settings: null });
+    render(<LinearIntegrationSettings />);
+
+    const names = await classifierOptionNames(user);
+    expect(names).toContain("GPT-6.2 Sol");
+    expect(names.some((name) => name?.startsWith("Claude"))).toBe(false);
+    expect(
+      screen.getByText(/Anthropic is connected by subscription only, so its models are not offered/)
+    ).toBeInTheDocument();
+  });
+
+  it("shows an empty state when no provider is connected by API key", () => {
+    modelState.providerConnections = [];
+    setupSWR({ settings: null });
+    render(<LinearIntegrationSettings />);
+
+    const notice = screen.getByText(/No model can be used for classification/);
+    expect(within(notice).getByRole("link")).toHaveAttribute(
+      "href",
+      "/settings?tab=model-providers"
+    );
+  });
+
+  it("always sends the classification model and blocks saving without one", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      settings: { defaults: { unboundChannels: "workspace" } },
+      classificationModel: null,
+    });
+    vi.mocked(browserApiFetch).mockResolvedValue(Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+
+    await user.click(screen.getByRole("checkbox", { name: "Allow user model preferences" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    await chooseClassificationModel(user, "GPT-6.2 Sol");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalled());
+    const body = JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body));
+    expect(body.settings.defaults.classificationModel).toBe("openai/gpt-6.2-sol");
+  });
+
+  it("keeps a saved model that is no longer usable visible, flagged, and disabled in the list", async () => {
+    modelState.providerConnections = [{ id: "openai", apiKey: true, subscription: false }];
+    setupSWR({ settings: { defaults: {} } });
+    render(<LinearIntegrationSettings />);
+
+    expect(getClassificationModelPicker()).toHaveTextContent(
+      "Claude Haiku 4.5 (Anthropic API key needed)"
+    );
+    expect(screen.getByText(/needs an API key for Anthropic, and none is connected/)).toBeVisible();
+
+    const user = userEvent.setup();
+    await user.click(getClassificationModelPicker());
+    const savedOption = screen.getByRole("option", {
+      name: "Claude Haiku 4.5 (Anthropic API key needed)",
+    });
+    expect(savedOption).toHaveAttribute("aria-disabled", "true");
+    expect(savedOption.tagName).not.toBe("BUTTON");
+    await user.click(savedOption);
+    expect(getClassificationModelPicker()).toHaveTextContent(
+      "Claude Haiku 4.5 (Anthropic API key needed)"
+    );
+  });
+
+  it("exposes the active option on the trigger during keyboard navigation", async () => {
+    const user = userEvent.setup();
+    setupSWR({ settings: null });
+    render(<LinearIntegrationSettings />);
+
+    const trigger = getClassificationModelPicker();
+    await user.click(trigger);
+    const options = within(screen.getByRole("listbox")).getAllByRole("option");
+    expect(trigger).toHaveAttribute("aria-activedescendant", options[0].id);
+
+    await user.keyboard("{ArrowDown}");
+    expect(trigger).toHaveAttribute("aria-activedescendant", options[1].id);
+  });
+
+  it("shows a classification save error beside the picker", async () => {
+    const user = userEvent.setup();
+    const error = 'Classification model "x" needs an API key for OpenAI.';
+    setupSWR({ settings: { defaults: {} } });
+    vi.mocked(browserApiFetch).mockResolvedValueOnce(
+      Response.json({ error, code: "provider_not_connected" }, { status: 400 })
+    );
+    render(<LinearIntegrationSettings />);
+
+    await user.click(screen.getByRole("checkbox", { name: "Emit tool progress activities" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(toastError).toHaveBeenCalledWith(error);
+  });
+
+  it("clears a provider save error when the session model or harness changes", async () => {
+    const user = userEvent.setup();
+    const error = 'Model "openai/gpt-6.2-sol" needs a connection for OpenAI.';
+    setupSWR({ settings: { defaults: { model: "openai/gpt-6.2-sol" } } });
+    vi.mocked(browserApiFetch).mockImplementation(async () =>
+      Response.json({ error, code: "provider_not_connected" }, { status: 400 })
+    );
+    render(<LinearIntegrationSettings />);
+
+    const failSave = async () => {
+      await user.click(screen.getByRole("checkbox", { name: "Emit tool progress activities" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    };
+
+    await failSave();
+    await user.click(screen.getByRole("combobox", { name: "Default model" }));
+    await user.click(await screen.findByRole("option", { name: "Claude Sonnet 5.5" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await failSave();
+    await user.click(screen.getByRole("combobox", { name: "Agent harness" }));
+    await user.click(await screen.findByRole("option", { name: "Claude Agent" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("reset keeps the saved classification model and restores the other defaults", async () => {
+    const user = userEvent.setup();
+    setupSWR({
+      settings: {
+        enabledRepos: ["acme/web"],
+        defaults: { unboundChannels: "reject", issueSessionInstructions: "Be brief." },
+      },
+    });
+    vi.mocked(browserApiFetch).mockResolvedValueOnce(Response.json({ ok: true }));
+    mutateMock.mockImplementation((key: string, update: unknown) => {
+      setupSWR({ settings: seeded(key, update).settings, classificationModel: null });
+    });
+    const view = render(<LinearIntegrationSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      "The saved classification model is kept."
+    );
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+
+    const resetBody = { settings: { defaults: { classificationModel: CLASSIFIER_MODEL } } };
+    await waitFor(() => expect(lastSeeded(globalKey)).toEqual(resetBody));
+    expect(browserApiFetch).toHaveBeenCalledWith(globalKey, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(resetBody),
+    });
+    view.rerender(<LinearIntegrationSettings />);
+    expect(getClassificationModelPicker()).toHaveTextContent("Claude Haiku 4.5");
+    expect(screen.getByRole("combobox", { name: "Unbound Linear teams" })).toHaveTextContent(
+      "Create workspace-level sessions"
+    );
+    expect(screen.getByRole("textbox", { name: "Issue Session Instructions" })).toHaveValue("");
+  });
+
+  it("reset resends an unsupported saved model unchanged and keeps the status issue", async () => {
+    const user = userEvent.setup();
+    const status: IntegrationConfigurationStatus = {
+      configured: false,
+      botDeployed: true,
+      issues: [
+        {
+          code: "classification_model_unsupported",
+          message: "Noop cannot be used for classification.",
+        },
+      ],
+    };
+    modelState.providerConnections = [{ id: "anthropic", apiKey: true, subscription: false }];
+    setupSWR({
+      settings: { defaults: { unboundChannels: "reject" } },
+      classificationModel: "noop/default",
+      status,
+    });
+    vi.mocked(browserApiFetch).mockResolvedValueOnce(Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+    expect(screen.getByRole("status", { name: "Not configured" })).toHaveTextContent(
+      "Noop cannot be used for classification."
+    );
+
+    await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalled());
+    expect(JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body))).toEqual({
+      settings: { defaults: { classificationModel: "noop/default" } },
+    });
+    await waitFor(() => expect(lastSeeded(globalKey)?.status).toEqual(status));
+  });
+
+  it("shows the not-configured notice only while the bot is deployed", () => {
+    const status: IntegrationConfigurationStatus = {
+      configured: false,
+      botDeployed: true,
+      issues: [
+        {
+          code: "provider_not_connected",
+          provider: "anthropic",
+          message: "Classification model needs an API key for Anthropic.",
+        },
+      ],
+    };
+    setupSWR({ settings: null, status });
+    const view = render(<LinearIntegrationSettings />);
+    expect(screen.getByRole("status", { name: "Not configured" })).toHaveTextContent(
+      "Classification model needs an API key for Anthropic."
+    );
+
+    setupSWR({ settings: null, status: { ...status, botDeployed: false } });
+    view.rerender(<LinearIntegrationSettings />);
+    expect(screen.queryByRole("status", { name: "Not configured" })).not.toBeInTheDocument();
+  });
+
+  it("resends an unusable saved model unchanged when saving other fields", async () => {
+    const user = userEvent.setup();
+    modelState.providerConnections = [{ id: "openai", apiKey: true, subscription: false }];
+    setupSWR({ settings: { defaults: {} } });
+    vi.mocked(browserApiFetch).mockResolvedValueOnce(Response.json({ ok: true }));
+    render(<LinearIntegrationSettings />);
+
+    await user.click(screen.getByRole("checkbox", { name: "Emit tool progress activities" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(browserApiFetch).toHaveBeenCalled());
+    const body = JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body));
+    expect(body.settings.defaults.classificationModel).toBe(CLASSIFIER_MODEL);
   });
 });

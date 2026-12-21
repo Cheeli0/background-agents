@@ -1,7 +1,8 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, expect, it, vi } from "vitest";
 import type { Logger } from "../../../logger";
 import { MessagesHandler } from "./messages.handler";
-import { SandboxPromptBlockedError } from "../../message-queue";
+import { PromptModelRefusedError, SandboxPromptBlockedError } from "../../message-queue";
 import type { MessageService } from "../../services/message.service";
 import { MAX_WEB_PROMPT_CHARS } from "@open-inspect/shared/types/prompts";
 
@@ -52,6 +53,39 @@ describe("MessagesHandler", () => {
       error: "Start a new session to continue.",
     });
   });
+  it.each([
+    {
+      refusal: {
+        code: "provider_not_connected" as const,
+        message: "Anthropic is not connected.",
+        provider: "anthropic" as const,
+      },
+      body: {
+        error: "Anthropic is not connected.",
+        code: "provider_not_connected",
+        provider: "anthropic",
+      },
+    },
+    {
+      refusal: { code: "HARNESS_MODEL_INCOMPATIBLE" as const, message: "Cannot run." },
+      body: { error: "Cannot run.", code: "HARNESS_MODEL_INCOMPATIBLE" },
+    },
+  ])("answers a $refusal.code model refusal with 400", async ({ refusal, body }) => {
+    const { handler, messageService, log } = createHandler();
+    vi.mocked(messageService.enqueuePrompt).mockRejectedValue(new PromptModelRefusedError(refusal));
+
+    const response = await handler.enqueuePrompt(
+      new Request("http://internal/internal/prompt", {
+        method: "POST",
+        body: JSON.stringify({ content: "Continue", authorId: "user-1", source: "web" }),
+      }),
+      log
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual(body);
+  });
+
   it("enqueues prompt and returns queued response", async () => {
     const { handler, messageService, log } = createHandler();
     vi.mocked(messageService.enqueuePrompt).mockResolvedValue({
@@ -98,7 +132,7 @@ describe("MessagesHandler", () => {
       content: "hello",
       authorId: "github:123",
       source: "github",
-      model: "anthropic/claude-haiku-4-5",
+      model: TEST_MODELS.default,
       reasoningEffort: "high",
       attachments: [{ attachmentId: "attachment-1", name: "screenshot.png" }],
       callbackContext: { source: "automation", runId: "run-1" },
@@ -273,6 +307,7 @@ describe("MessagesHandler", () => {
       cursor: { createdAt: 1000, id: "m1" },
       limit: 50,
       status: null,
+      source: null,
     });
 
     handler.listMessages(new URL("http://internal/internal/messages?cursor=1000"));
@@ -280,6 +315,7 @@ describe("MessagesHandler", () => {
       cursor: { createdAt: 1000 },
       limit: 50,
       status: null,
+      source: null,
     });
   });
 
@@ -402,6 +438,26 @@ describe("MessagesHandler", () => {
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "Invalid message status: invalid" });
+  });
+
+  it("filters messages by source, and refuses an unknown one", async () => {
+    const { handler, messageService } = createHandler();
+    vi.mocked(messageService.listMessages).mockReturnValue({ messages: [], hasMore: false });
+
+    const response = handler.listMessages(
+      new URL("http://internal/internal/messages?status=pending&source=slack&limit=1")
+    );
+    expect(response.status).toBe(200);
+    expect(messageService.listMessages).toHaveBeenCalledWith({
+      cursor: null,
+      limit: 1,
+      status: "pending",
+      source: "slack",
+    });
+
+    const invalid = handler.listMessages(new URL("http://internal/internal/messages?source=fax"));
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: "Invalid message source: fax" });
   });
 
   it("returns listMessages response", async () => {

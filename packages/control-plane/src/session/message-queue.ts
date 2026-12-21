@@ -5,6 +5,7 @@ import {
   getHarnessCapabilities,
   getHarnessReasoningConfig,
   getValidHarnessOrDefault,
+  type HarnessId,
 } from "@open-inspect/shared/harnesses";
 import { inheritReasoningEffort } from "../harness-admission";
 import { generateId, hashToken } from "../auth/crypto";
@@ -24,17 +25,32 @@ import {
   isValidModel,
   UnsupportedModelError,
 } from "@open-inspect/shared/models";
-import type { SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
+import type { MessageAuthor, SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
+import type { PromptQueueItem } from "@open-inspect/shared/types/server-messages";
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import type { MessageSource } from "@open-inspect/shared/types/sessions";
 import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
 import type { ClientInfo } from "../types";
 import type { SourceControlProviderName } from "../source-control";
 import type { SandboxLifecycle } from "../sandbox/lifecycle/manager";
-import type { ParticipantRow, PromptGitIdentity, SandboxCommand, SessionRow } from "./types";
+import type {
+  MessageBatchMemberRow,
+  MessageRow,
+  ParticipantRow,
+  PromptGitIdentity,
+  SandboxCommand,
+  SessionRow,
+} from "./types";
 import type { SessionCoreRepository } from "./session-core-repository";
 import type { ParticipantRepository } from "./participant-repository";
-import type { MessageRepository } from "./message-repository";
+import type { ClaimedUserMessage, MessageRepository } from "./message-repository";
+import {
+  batchKindOf,
+  buildBatchPrompt,
+  planBatch,
+  type BatchPrompt,
+  type PlannedBatch,
+} from "./prompt-batch";
 import { applySandboxRecovery } from "./sandbox-recovery";
 import {
   AttachmentClaimConflictError,
@@ -54,6 +70,7 @@ import type { MessageFailureService } from "./message-failure-service";
 import { sandboxBootPhaseLogFields } from "../sandbox/boot-phase";
 import { resolveGitAuthorIdentity } from "./identity";
 import { validateReasoningEffort } from "./reasoning-effort";
+import { promptModelRefusal, type PromptModelRefusal } from "./prompt-model-check";
 import {
   parseStoredSessionAttachments,
   SessionAttachmentError,
@@ -122,11 +139,11 @@ export class PromptRequestConflictError extends Error {
   }
 }
 
-/** A per-prompt model override the session's harness cannot run. */
-export class HarnessModelIncompatibleError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "HarnessModelIncompatibleError";
+/** A prompt whose model the session cannot run: see `PromptModelRefusal`. */
+export class PromptModelRefusedError extends Error {
+  constructor(readonly refusal: PromptModelRefusal) {
+    super(refusal.message);
+    this.name = "PromptModelRefusedError";
   }
 }
 
@@ -164,6 +181,48 @@ function resolveParticipantGitIdentity(
     : { mode: "agent-only" };
 }
 
+/**
+ * The model and reasoning effort `message` asks for once it inherits the session's, before effort
+ * validation. Dispatch runs the lead with these, and a batch takes only messages that ask for the
+ * same: equal requests on the same model validate to the same effort.
+ */
+function requestedTurnSettings(
+  harness: HarnessId,
+  session: Pick<SessionRow, "model" | "reasoning_effort"> | null,
+  message: Pick<MessageRow, "model" | "reasoning_effort">
+) {
+  const model = resolveHarnessModel(harness, message.model || session?.model);
+  const inheritedEffort = inheritReasoningEffort(harness, model, session?.reasoning_effort);
+  const effort =
+    message.reasoning_effort ??
+    inheritedEffort ??
+    getHarnessReasoningConfig(harness, model)?.default ??
+    getDefaultReasoningEffort(model);
+  return { model, inheritedEffort, effort };
+}
+
+function toBatchMember(
+  leadId: string,
+  message: MessageRow,
+  position: number
+): MessageBatchMemberRow {
+  return {
+    member_id: message.id,
+    lead_id: leadId,
+    position,
+    author_id: message.author_id,
+    source: message.source,
+    content: message.content,
+    attachments: message.attachments,
+    origin_context: message.origin_context,
+    client_request_id: message.client_request_id,
+    request_fingerprint: message.request_fingerprint,
+    autofix_feedback_key: message.autofix_feedback_key,
+    autofix_pr_key: message.autofix_pr_key,
+    created_at: message.created_at,
+  };
+}
+
 export class SessionMessageQueue {
   constructor(
     private readonly backgroundTasks: BackgroundTasks,
@@ -177,7 +236,7 @@ export class SessionMessageQueue {
     private readonly participantService: ParticipantService,
     private readonly callbackService: CallbackNotificationService,
     private readonly sessionStatus: SessionStatusService,
-    private readonly getProviderAuthenticationError: (model: string) => Promise<string | null>,
+    private readonly checkPromptModel: (model: string) => Promise<PromptModelRefusal | null>,
     private readonly messageFailures: MessageFailureService,
     private readonly sandboxLifecycle: SandboxLifecycle,
     private readonly sessionIndex: Pick<SessionIndexStore, "touchUpdatedAt">,
@@ -201,7 +260,7 @@ export class SessionMessageQueue {
     const harness = getValidHarnessOrDefault(session?.harness);
     const selectionError =
       getHarnessCapabilities(harness).selectionPolicy === "strict"
-        ? await this.getProviderAuthenticationError(session?.model ?? DEFAULT_MODEL)
+        ? await this.checkPromptModel(session?.model ?? DEFAULT_MODEL)
         : null;
     const currentSession = this.repository.getSession();
     const recoveryHold = this.getSandboxPromptBlockReason() !== null || selectionError !== null;
@@ -370,12 +429,14 @@ export class SessionMessageQueue {
         });
         return;
       }
-      if (error instanceof HarnessModelIncompatibleError) {
+      if (error instanceof PromptModelRefusedError) {
+        const { code, message, provider } = error.refusal;
         this.wsManager.send(ws, {
           type: "error",
-          code: "HARNESS_MODEL_INCOMPATIBLE",
-          message: error.message,
+          code,
+          message,
           clientRequestId: data.clientRequestId,
+          ...(provider ? { provider } : {}),
         });
         return;
       }
@@ -454,8 +515,14 @@ export class SessionMessageQueue {
     const session = this.repository.getSession();
     const harness = getValidHarnessOrDefault(session?.harness);
     let resolvedModel: string;
+    let inheritedReasoningEffort: string | undefined;
+    let requestedEffort: string | undefined;
     try {
-      resolvedModel = resolveHarnessModel(harness, message.model || session?.model);
+      ({
+        model: resolvedModel,
+        inheritedEffort: inheritedReasoningEffort,
+        effort: requestedEffort,
+      } = requestedTurnSettings(harness, session, message));
     } catch (cause) {
       if (!(cause instanceof UnsupportedModelError)) throw cause;
       // The session's model was retired after this prompt was queued: fail the
@@ -468,11 +535,6 @@ export class SessionMessageQueue {
       }
       return;
     }
-    const inheritedReasoningEffort = inheritReasoningEffort(
-      harness,
-      resolvedModel,
-      session?.reasoning_effort
-    );
     // The same rule as admission, applied at dispatch: the harness is fixed
     // at create, so nothing may reach the sandbox on a model it cannot run.
     const harnessIncompatibility = checkHarnessPromptCompatibility(
@@ -480,16 +542,18 @@ export class SessionMessageQueue {
       resolvedModel,
       message.reasoning_effort ?? inheritedReasoningEffort
     );
-    const authenticationError =
-      harnessIncompatibility?.message ?? (await this.getProviderAuthenticationError(resolvedModel));
+    const modelRefusal = harnessIncompatibility
+      ? promptModelRefusal(harnessIncompatibility)
+      : await this.checkPromptModel(resolvedModel);
     if (!this.mayDispatch()) return;
     if (this.repository.getSession()?.budget_exhausted === 1) return;
-    if (authenticationError) {
+    if (modelRefusal) {
       this.log.error("provider_auth.unavailable", {
         event: "provider_auth.unavailable",
         model: resolvedModel,
+        code: modelRefusal.code,
       });
-      if (this.failMessage(message, authenticationError, now, "pending")) {
+      if (this.failMessage(message, modelRefusal.message, now, "pending", modelRefusal)) {
         this.broadcastPromptQueue();
         await this.sessionStatus.reconcileAfterExecution(false);
         await this.processMessageQueue();
@@ -570,22 +634,24 @@ export class SessionMessageQueue {
     if (!author) {
       throw new Error(`Missing prompt author ${message.author_id}`);
     }
-    const userMessageEvent = this.createUserMessageEvent(
+    // Chosen here, after the last await before the claim, so it takes whatever is queued by now.
+    // A requeued batch keeps the members it was claimed with; it is never regathered.
+    const claimedMembers = this.messageRepository.getBatchMembers(message.id);
+    const plannedBatch = claimedMembers.length === 0 ? this.planBatchFor(message) : null;
+    const batchMembers = plannedBatch
+      ? plannedBatch.messages.map((member, position) => toBatchMember(message.id, member, position))
+      : claimedMembers;
+    const batchPrompt: BatchPrompt | null =
+      plannedBatch ?? this.rebuildBatchPrompt(message, claimedMembers);
+    const userMessages = this.createClaimedUserMessages(
+      message,
       author,
-      message.content,
-      message.id,
+      batchMembers,
       now,
-      parseStoredSessionAttachments(message.attachments, () =>
-        this.log.error("prompt.invalid_stored_attachments")
-      ),
-      message.origin_context
+      resolvedModel === resolveHarnessModel(harness, session?.model) ? undefined : resolvedModel
     );
+    // Every member of a batch has the lead's author, so it commits as a single prompt would.
     const gitIdentity = resolveParticipantGitIdentity(author, this.scmProvider);
-    const requestedEffort =
-      message.reasoning_effort ??
-      inheritedReasoningEffort ??
-      getHarnessReasoningConfig(harness, resolvedModel)?.default ??
-      getDefaultReasoningEffort(resolvedModel);
     const resolvedEffort =
       validateReasoningEffort(resolvedModel, requestedEffort ?? undefined, this.log, harness) ??
       undefined;
@@ -593,23 +659,24 @@ export class SessionMessageQueue {
     const command: SandboxCommand = {
       type: "prompt",
       messageId: message.id,
-      content: message.content,
+      content: batchPrompt?.content ?? message.content,
       model: resolvedModel,
       reasoningEffort: resolvedEffort,
       author: {
         userId: author?.user_id ?? "unknown",
         gitIdentity,
       },
-      attachments: parseStoredSessionAttachments(message.attachments, () =>
-        this.log.error("prompt.invalid_stored_attachments")
-      ),
+      attachments: batchPrompt
+        ? (batchPrompt.attachments ?? undefined)
+        : this.parseAttachments(message.attachments),
     };
 
     if (!this.mayDispatch()) return;
     const claimed = this.messageRepository.startMessageProcessing(
       message.id,
       now,
-      userMessageEvent
+      userMessages,
+      plannedBatch ? batchMembers : undefined
     );
     if (!claimed) {
       this.log.debug("processMessageQueue: prompt claim lost", { message_id: message.id });
@@ -664,10 +731,14 @@ export class SessionMessageQueue {
 
     if (!sent) {
       this.messageRepository.updateMessageToPending(message.id);
+      // A claimed batch already absorbed its members: show the queue as it now stands.
+      this.broadcastPromptQueue();
       await this.sandboxLifecycle.terminateUnresponsiveSandbox("prompt_dispatch_send_failed");
       await this.executionStop.resumeAfterSandboxTermination();
     } else {
-      this.messenger.broadcast({ type: "sandbox_event", event: userMessageEvent });
+      for (const { event } of userMessages) {
+        this.messenger.broadcast({ type: "sandbox_event", event });
+      }
       this.messenger.broadcast({ type: "processing_status", isProcessing: true });
       try {
         this.reportManagedMcpWarnings?.(message.id);
@@ -714,7 +785,104 @@ export class SessionMessageQueue {
       has_sandbox_ws: true,
       sandbox_ready_state: sandboxWs.readyState,
       queue_wait_ms: now - message.created_at,
-      has_attachments: !!message.attachments,
+      has_attachments: !!(command.attachments && command.attachments.length > 0),
+      batch_kind: batchMembers.length > 0 ? batchKindOf(message) : null,
+      batch_size: Math.max(1, batchMembers.length),
+    });
+  }
+
+  private planBatchFor(lead: MessageRow): PlannedBatch | null {
+    const session = this.repository.getSession();
+    const harness = getValidHarnessOrDefault(session?.harness);
+    return planBatch(
+      lead,
+      this.messageRepository.listPendingMessages(),
+      (attachments) => this.parseAttachments(attachments),
+      (message) => {
+        const { model, effort } = requestedTurnSettings(harness, session, message);
+        return JSON.stringify([model, effort ?? null]);
+      }
+    );
+  }
+
+  /** The prompt a requeued batch delivers again, rebuilt from the members it was claimed with. */
+  private rebuildBatchPrompt(
+    lead: MessageRow,
+    members: readonly MessageBatchMemberRow[]
+  ): BatchPrompt | null {
+    if (members.length === 0) return null;
+    const kind = batchKindOf(lead);
+    const prompt = kind
+      ? buildBatchPrompt(kind, members, (attachments) => this.parseAttachments(attachments))
+      : null;
+    if (!prompt) {
+      // Its members were readable when it was claimed; deliver the lead's own prompt rather than
+      // nothing, and say so.
+      this.log.error("prompt.batch_rebuild_failed", {
+        event: "prompt.batch_rebuild_failed",
+        message_id: lead.id,
+        batch_size: members.length,
+      });
+    }
+    return prompt;
+  }
+
+  private parseAttachments(attachments: string | null) {
+    return parseStoredSessionAttachments(attachments, () =>
+      this.log.error("prompt.invalid_stored_attachments")
+    );
+  }
+
+  /**
+   * One timeline user message per original message, all under the lead's id. Members are stamped
+   * a millisecond apart so each keeps its own identity and order in the timeline.
+   */
+  private createClaimedUserMessages(
+    lead: MessageRow,
+    leadAuthor: ParticipantRow,
+    members: readonly MessageBatchMemberRow[],
+    now: number,
+    /** The model the turn runs on, when it differs from the session's. */
+    model: string | undefined
+  ): ClaimedUserMessage[] {
+    const parseAttachments = (attachments: string | null) =>
+      parseStoredSessionAttachments(attachments, () =>
+        this.log.error("prompt.invalid_stored_attachments")
+      );
+    if (members.length === 0) {
+      return [
+        {
+          memberId: lead.id,
+          event: this.createUserMessageEvent(
+            leadAuthor,
+            lead.content,
+            lead.id,
+            now,
+            parseAttachments(lead.attachments),
+            lead.origin_context,
+            { source: lead.source, model }
+          ),
+        },
+      ];
+    }
+    return members.map((member, index) => {
+      const memberAuthor =
+        member.author_id === leadAuthor.id
+          ? leadAuthor
+          : this.participantRepository.getParticipantById(member.author_id);
+      if (!memberAuthor) throw new Error(`Missing prompt author ${member.author_id}`);
+      return {
+        memberId: member.member_id,
+        event: this.createUserMessageEvent(
+          memberAuthor,
+          member.content,
+          lead.id,
+          now + index,
+          parseAttachments(member.attachments),
+          member.origin_context,
+          { source: member.source, model }
+        ),
+      };
     });
   }
 
@@ -808,12 +976,28 @@ export class SessionMessageQueue {
     message: { id: string; created_at: number },
     error: string,
     completedAt: number,
-    expectedStatus: "pending" | "processing"
+    expectedStatus: "pending" | "processing",
+    refusal?: Pick<PromptModelRefusal, "code" | "provider">
   ): boolean {
-    const failure = this.messageFailures.record(message.id, error, completedAt, expectedStatus);
+    const failure = this.messageFailures.record(
+      message.id,
+      error,
+      completedAt,
+      expectedStatus,
+      refusal
+    );
     if (!failure) return false;
     this.messageFailures.deliver(failure);
     return true;
+  }
+
+  private messageAuthor(participant: ParticipantRow): MessageAuthor {
+    return {
+      participantId: participant.id,
+      userId: participant.canonical_user_id ?? participant.user_id,
+      name: resolveParticipantName(participant),
+      avatar: getAvatarUrl(participant.scm_login, this.scmProvider, participant.scm_user_id),
+    };
   }
 
   private createUserMessageEvent(
@@ -822,7 +1006,8 @@ export class SessionMessageQueue {
     messageId: string,
     now: number,
     attachments?: ResolvedSessionAttachment[],
-    originContext?: string | null
+    originContext?: string | null,
+    attribution?: { source: MessageSource; model?: string }
   ): UserMessageEventWithOrigin {
     let origin: GitHubAutofixOrigin | undefined;
     if (originContext) {
@@ -837,12 +1022,9 @@ export class SessionMessageQueue {
       content,
       messageId,
       timestamp: now / 1000,
-      author: {
-        participantId: participant.id,
-        userId: participant.canonical_user_id ?? participant.user_id,
-        name: resolveParticipantName(participant),
-        avatar: getAvatarUrl(participant.scm_login, this.scmProvider, participant.scm_user_id),
-      },
+      author: this.messageAuthor(participant),
+      ...(attribution?.source ? { source: attribution.source } : {}),
+      ...(attribution?.model ? { model: attribution.model } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(origin ? { origin } : {}),
     };
@@ -857,7 +1039,7 @@ export class SessionMessageQueue {
     // idempotency lookup, whatever the budget or capacity is now. New work is refused
     // here, before any participant changes.
     const requested = data.clientRequestId
-      ? this.messageRepository.getMessageByClientRequestId(data.clientRequestId)
+      ? this.messageRepository.findPromptRequest(data.clientRequestId)
       : null;
     if (!requested) {
       this.assertBudgetAvailable();
@@ -910,11 +1092,11 @@ export class SessionMessageQueue {
   ): EnqueuedPrompt | null {
     if (!data.clientRequestId) return null;
     const queueDepthBefore = this.messageRepository.getPendingOrProcessingCount();
-    const existing = this.messageRepository.getMessageByClientRequestId(data.clientRequestId);
+    const existing = this.messageRepository.findPromptRequest(data.clientRequestId);
     if (existing) {
       if (
-        existing.author_id !== data.participant.id ||
-        existing.request_fingerprint !== requestFingerprint
+        existing.authorId !== data.participant.id ||
+        existing.requestFingerprint !== requestFingerprint
       ) {
         throw this.promptRequestConflict(data.source, queueDepthBefore);
       }
@@ -926,8 +1108,8 @@ export class SessionMessageQueue {
         queue_depth_after: queueDepthBefore,
       });
       return {
-        messageId: existing.id,
-        position: this.messageRepository.getUnfinishedMessagePosition(existing.id),
+        messageId: existing.messageId,
+        position: this.messageRepository.getUnfinishedMessagePosition(existing.messageId),
         deduplicated: true,
       };
     }
@@ -956,15 +1138,27 @@ export class SessionMessageQueue {
     if (data.clientRequestId) {
       requestFingerprint = await fingerprintWebPrompt(data.participant.id, data);
     }
-    if (strictSelection) {
+    // A legacy harness checks a per-prompt model override here too, so a model whose provider
+    // is not connected is refused to the caller instead of failing later in the queue.
+    const legacyOverride =
+      !strictSelection && data.model && isValidModel(data.model)
+        ? resolveHarnessModel(harness, data.model)
+        : null;
+    if (strictSelection || legacyOverride) {
       // A retry of an accepted request returns its original message before the
       // mutable model/auth policy is consulted: it is not new work.
       const duplicate = this.findDuplicatePrompt(data, requestFingerprint);
       if (duplicate) return duplicate;
-      const modelError = await this.getProviderAuthenticationError(
-        data.model || session?.model || DEFAULT_MODEL
+      const modelRefusal = await this.checkPromptModel(
+        legacyOverride ?? (data.model || session?.model || DEFAULT_MODEL)
       );
-      if (modelError) throw new HarnessModelIncompatibleError(modelError);
+      if (modelRefusal) {
+        // An identical request may have been accepted while this one awaited the policy;
+        // its retry gets the original message, not a refusal of work already queued.
+        const inserted = this.findDuplicatePrompt(data, requestFingerprint);
+        if (inserted) return inserted;
+        throw new PromptModelRefusedError(modelRefusal);
+      }
     }
 
     // Keep the promptability check, idempotency lookup, budget and capacity
@@ -994,7 +1188,12 @@ export class SessionMessageQueue {
       if (!strictSelection && !isValidModel(data.model)) {
         // A retired or unknown override is refused, never swapped for the
         // session's model.
-        throw new HarnessModelIncompatibleError(new UnsupportedModelError(data.model).message);
+        throw new PromptModelRefusedError(
+          promptModelRefusal({
+            code: "model",
+            message: new UnsupportedModelError(data.model).message,
+          })
+        );
       }
       // Strict overrides are kept so compatibility rejects them below.
       messageModel = data.model;
@@ -1004,8 +1203,11 @@ export class SessionMessageQueue {
       messageModel || this.repository.getSession()?.model || DEFAULT_MODEL;
     if (!strictSelection && !isValidModel(effectiveModelForEffort)) {
       // The session was created on a model that has since been retired.
-      throw new HarnessModelIncompatibleError(
-        new UnsupportedModelError(effectiveModelForEffort).message
+      throw new PromptModelRefusedError(
+        promptModelRefusal({
+          code: "model",
+          message: new UnsupportedModelError(effectiveModelForEffort).message,
+        })
       );
     }
     const incompatibility = checkHarnessPromptCompatibility(
@@ -1018,7 +1220,7 @@ export class SessionMessageQueue {
           this.repository.getSession()?.reasoning_effort
         )
     );
-    if (incompatibility) throw new HarnessModelIncompatibleError(incompatibility.message);
+    if (incompatibility) throw new PromptModelRefusedError(promptModelRefusal(incompatibility));
     const messageReasoningEffort = validateReasoningEffort(
       effectiveModelForEffort,
       data.reasoningEffort,
@@ -1172,10 +1374,45 @@ export class SessionMessageQueue {
     }
   }
 
+  /**
+   * The prompt queue as clients show it: each prompt with its author, where it was sent from,
+   * and its model when that differs from the session's.
+   */
+  listPromptQueue(): PromptQueueItem[] {
+    const session = this.repository.getSession();
+    const harness = getValidHarnessOrDefault(session?.harness);
+    const resolveDisplayModel = (candidate: string | null | undefined): string => {
+      try {
+        return resolveHarnessModel(harness, candidate);
+      } catch (cause) {
+        if (cause instanceof UnsupportedModelError) return cause.model;
+        throw cause;
+      }
+    };
+    const sessionModel = resolveDisplayModel(session?.model);
+    const authors = new Map<string, MessageAuthor | undefined>();
+    return this.messageRepository.listQueuedPrompts().map(({ message, content, status }) => {
+      if (!authors.has(message.author_id)) {
+        const participant = this.participantRepository.getParticipantById(message.author_id);
+        authors.set(message.author_id, participant ? this.messageAuthor(participant) : undefined);
+      }
+      const author = authors.get(message.author_id);
+      const model = resolveDisplayModel(message.model || session?.model);
+      return {
+        messageId: message.id,
+        content,
+        status,
+        source: message.source,
+        ...(author ? { author } : {}),
+        ...(model !== sessionModel ? { model } : {}),
+      };
+    });
+  }
+
   broadcastPromptQueue(): void {
     this.messenger.broadcast({
       type: "prompt_queue_updated",
-      promptQueue: this.messageRepository.listPromptQueue(),
+      promptQueue: this.listPromptQueue(),
     });
   }
 }

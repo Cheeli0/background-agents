@@ -58,7 +58,7 @@ export class AutomationTriggerBlockedError extends Error {
     super(
       reason === "team_grants_changed"
         ? "Team repository grants changed during admission"
-        : "An active run already exists"
+        : "The automation is at its concurrent run limit"
     );
     this.name = "AutomationTriggerBlockedError";
   }
@@ -70,6 +70,18 @@ export class AutomationExecutionUnauthorizedError extends Error {
   constructor(readonly reason = "execution_authorization_denied") {
     super("Automation execution principal is not authorized");
     this.name = "AutomationExecutionUnauthorizedError";
+  }
+}
+
+/**
+ * Raised when a run stops being active while its launch is still creating the session,
+ * for example because a newer event superseded it. The run is already terminal, so the
+ * launch stops without recording a failure.
+ */
+export class AutomationRunNoLongerActiveError extends Error {
+  constructor() {
+    super("Automation run stopped being active during its launch");
+    this.name = "AutomationRunNoLongerActiveError";
   }
 }
 

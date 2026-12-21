@@ -4,13 +4,14 @@ description: Issue tokens that let tools such as the OpenInspect MCP server call
 audience: user
 owner: security
 status: published
-lastReviewed: "2026-10-31"
+lastReviewed: "2026-12-02"
 relatedCode:
   - packages/shared/src/types/personal-access-tokens.ts
   - packages/control-plane/src/routes/personal-access-tokens.ts
   - packages/control-plane/src/authorization/personal-access-token-policy.ts
   - packages/control-plane/src/auth/personal-access-token.ts
   - packages/web/src/components/settings/personal-access-tokens-settings.tsx
+  - packages/web/src/components/settings/oauth-client-badge.tsx
   - packages/web/src/lib/personal-access-token-permissions.ts
   - packages/web/src/components/settings/personal-access-token-permission-picker.tsx
   - packages/control-plane/src/db/personal-access-token-policy.ts
@@ -26,6 +27,8 @@ A personal access token is a credential you issue to yourself so a tool on your 
 4. Select its permissions. **Read-only** selects every read permission your role includes and your workspace allows. Grant only what the tool needs.
 5. Select **Create token** and copy the token from the dialog.
 
+An MCP client can also get a token by signing in with OAuth: you approve it on a consent page, choosing its permissions and lifetime the same way, and the client receives the token without your copying it. While MCP clients are allowed, **Settings › Access tokens** shows the URL to add to the client. See [MCP server](/integrations/mcp-server#connect-with-oauth).
+
 The token is shown once. OpenInspect stores only a hash of it, so nobody, including administrators, can show it to you again. If you lose it, revoke it and create another.
 
 Tools send the token as an `Authorization: Bearer <token>` header. Tokens start with `oi_pat_`, so a leaked one is recognizable.
@@ -37,9 +40,11 @@ A token's permissions are always the overlap of the permissions you granted it a
 - If your role loses a permission, every token you hold loses it at the same moment.
 - If your account is suspended, your tokens stop working.
 - The picker lists only permissions your role includes and your workspace allows. Workspace administration permissions, such as managing members, roles, secrets, and integrations, can never be granted to a token.
-- **Manage skills** works only alongside **Read skills**, so selecting it selects **Read skills** too.
+- **Manage skills** works only alongside **Read skills**, so selecting it selects **Read skills** too. **Collaborate in sessions** and **Manage session lifecycle** work only alongside **Read sessions**, so selecting either selects **Read sessions** too.
 
-A token also reaches only the parts of the API that accept tokens: today, specific session, automation, and skill routes explicitly marked to accept them, including every route the [MCP server](/integrations/mcp-server) uses. Everything else refuses it, whatever it was granted. A token can never create, list, or revoke tokens, so a leaked token cannot issue itself a replacement.
+A token also reaches only the parts of the API that accept tokens: today, specific session, automation, and skill routes explicitly marked to accept them, and the lists a new session is started from, including every route the [MCP server](/integrations/mcp-server) uses. Everything else refuses it, whatever it was granted. A token can never create, list, or revoke tokens, so a leaked token cannot issue itself a replacement.
+
+Your teams and the workspace's model list are open to everyone signed in to the web UI, whatever their role. A token reads them only to choose where a new session goes, so it also needs **Create sessions** for them. The repository and environment lists need **Read repositories** and **Read environments**, as they do in the browser.
 
 Within a granted permission, your role still decides what you see. For example, an administrator's token with **Read sessions** can read the sessions that administrator can read.
 
@@ -50,13 +55,16 @@ Administrators can set a [workspace policy](/administration/personal-access-toke
 - When tokens are turned off, every token stops working and **New token** is hidden. Your tokens are not revoked; they work again once tokens are turned back on.
 - A lifetime cap ends a token once it is older than the cap, even if you created it for longer.
 - A permission limit narrows every token's permissions and what the picker offers.
+- When OAuth sign-in is turned off, tokens an app received by signing in stop working. Tokens you made here keep working with the API.
 
 Administrators can also revoke any member's tokens.
 
 ## Manage your tokens
 
-**Settings › Access tokens** lists each token's name, the first characters of its value, its permissions, when it was last used, and when it stops working, including an earlier end set by a workspace lifetime cap. Last use is recorded to the minute.
+**Settings › Access tokens** lists each token. It shows each token's name, the first characters of its value, its permissions, when it was last used, and when it stops working, including an earlier end set by a workspace lifetime cap. Last use is recorded to the minute.
 
-Select **Revoke** to stop a token immediately. Revoking deletes the token; anything still using it gets `401 Unauthorized`.
+A token issued to an app that signed in is marked **Issued to** with the host that serves the app's client ID metadata document, such as `claude.ai`: the same host the consent page named. The token's name, such as `Claude Code (claude.ai)`, also carries the name the app gives itself, which the app chooses; the marked host is the one to trust.
 
-Creating and revoking tokens is recorded in the [audit log](/administration/audit-log). Requests made with a token are attributed to you and to the token that made them.
+Select **Revoke** to stop a token immediately. Revoking deletes the token; anything still using it gets `401 Unauthorized`. Whatever is using a revoked app's token has to sign in again. One app signed in on several devices holds a token for each, so revoke each one you want to stop.
+
+Creating and revoking tokens is recorded in the [audit log](/administration/audit-log), with the app for a token an app received. Requests made with a token are attributed to you and to the token that made them.

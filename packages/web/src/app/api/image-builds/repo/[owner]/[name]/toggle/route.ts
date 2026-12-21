@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { rejectUnsupportedRepoImages } from "@/lib/repo-images-unsupported";
@@ -14,6 +15,8 @@ export async function PUT(
 
     const authRejection = rejectMissingBrowserSessionCookie(request);
     if (authRejection) return authRejection;
+    const mediaTypeRejection = enforceJsonBodyContentType(request);
+    if (mediaTypeRejection) return mediaTypeRejection;
 
     const { owner, name } = await params;
     const body = await request.json();

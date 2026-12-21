@@ -14,14 +14,14 @@ import {
   WS_CLOSE_SERVICE_RESTART,
   WS_CLOSE_TRY_AGAIN_LATER,
 } from "@open-inspect/shared/types/websocket";
+import { CONTROL_PLANE_WS_URL } from "@/lib/control-plane-ws-url";
 
 function parseWsMessage(raw: unknown): ServerMessage | null {
   const result = serverMessageSchema.safeParse(raw);
   return result.success ? result.data : null;
 }
 
-// WebSocket URL (should come from env in production)
-const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8787";
+const WS_URL = CONTROL_PLANE_WS_URL;
 
 // WebSocket close codes
 const WS_CLOSE_AUTH_REQUIRED = 4001;
@@ -424,7 +424,7 @@ export function useSessionTransport(
       connectingEpochRef.current = null;
       if (tokenResult.kind === "retry") {
         const delayMs = reconnectDelayMs(reconnectAttempts.current++);
-        // eslint-disable-next-line react-hooks/immutability -- connect schedules itself for retry; the reconnect timer is cancelled on epoch change.
+        // oxlint-disable-next-line react/immutability -- connect schedules itself for retry; the reconnect timer is cancelled on epoch change.
         scheduleReconnect(delayMs, connect);
       } else {
         setPhase("idle");
@@ -436,6 +436,7 @@ export function useSessionTransport(
     const wsUrl = `${WS_URL}/sessions/${sessionId}/ws`;
     console.log("WebSocket connecting to:", wsUrl);
 
+    // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- connect() is not an effect; the connect effect's teardown closes wsRef.current and bumps the connect epoch, so a pending connect never opens a socket after it.
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     ws.onopen = () => handleSocketOpen(ws);

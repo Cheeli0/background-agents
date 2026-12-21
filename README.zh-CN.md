@@ -126,7 +126,6 @@ App 安装范围限定了工作区能够访问的仓库。沙箱 git 凭据仅�
 | [slack-bot](packages/slack-bot)             | Slack 集成（从消息创建会话）         |
 | [github-bot](packages/github-bot)           | GitHub 集成（自动审查、@提及）       |
 | [linear-bot](packages/linear-bot)           | Linear 集成（议题 → 编程会话）       |
-| [mcp-server](packages/mcp-server)           | 本地 MCP 服务器（个人访问令牌）      |
 | [shared](packages/shared)                   | 共享类型与工具函数                   |
 
 ## 入门
@@ -214,9 +213,10 @@ OpenAI 模型可通过 OAuth 使用你现有的 ChatGPT 订阅，无需单独的
   [GitHub 集成](docs/integrations/GITHUB.md)
 - **Linear 机器人**：在议题中提及智能体或将议题分配给它，即可启动编程会话、发布进度并关联最终的 PR。请参阅
   [Linear 集成](docs/integrations/LINEAR.md)
-- **MCP 服务器**：通过个人访问令牌，让 Claude
-  Code 或其他 MCP 客户端读取会话和自动化运行记录，并可按需创建和运行自动化或导入技能。请参阅
-  [MCP 服务器](packages/mcp-server/README.md)
+- **MCP 服务器**：Web 应用在 `/mcp`
+  提供 MCP 服务并将请求转发给控制平面，通过 OAuth 登录或个人访问令牌，让 Claude
+  Code 或其他 MCP 客户端读取会话和自动化运行记录，并可按需启动和引导会话、创建和运行自动化或导入技能。请参阅
+  [MCP 服务器](packages/docs/content/docs/integrations/mcp-server.mdx)
 - **Webhook**：通过经过身份认证的 HTTP POST，从任何外部系统触发会话
 
 ### 自动化
@@ -236,7 +236,7 @@ OpenAI 模型可通过 OAuth 使用你现有的 ChatGPT 订阅，无需单独的
 
 每个会话都在隔离的沙箱后端中运行，具备完整的开发环境：
 
-- **预装工具**：Node.js 24、Python 3.12、Bun、git、GitHub CLI、build-essential
+- **预装工具**：Node.js 24、Python 3.14、Bun、git、GitHub CLI、build-essential
 - **浏览器自动化**：agent-browser CLI 配合无头 Chromium，用于截图、视觉差异比较和界面验证
 - **Code-server**：可选的浏览器版 VS Code，连接到会话工作区
 - **网页终端**：通过会话界面访问基于 ttyd 的终端

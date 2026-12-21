@@ -11,11 +11,12 @@ import {
   warmDraftSessionIdentity,
   type WarmDraftSessionRequest,
 } from "./use-warm-draft-session";
+import { TEST_MODELS } from "@open-inspect/shared/models";
 
 vi.mock("@/lib/browser-api-fetch", () => ({ browserApiFetch: vi.fn() }));
 vi.mock("@/lib/warm-session", () => ({ retireWarmDraftSession: vi.fn() }));
 
-const request = (model = "openai/gpt-6.2-sol"): WarmDraftSessionRequest => ({
+const request = (model: string = TEST_MODELS.default): WarmDraftSessionRequest => ({
   repoOwner: "open-inspect",
   repoName: "background-agents",
   harness: "opencode",
@@ -30,11 +31,13 @@ const request = (model = "openai/gpt-6.2-sol"): WarmDraftSessionRequest => ({
 });
 
 const routing = (
-  xai: InteractiveProviderRoutingIdentity["xai"] = { mode: "legacy_scoped_oauth" }
+  xai: InteractiveProviderRoutingIdentity["xai"] = { mode: "api_key" }
 ): InteractiveProviderRoutingIdentity => ({
-  openai: { mode: "legacy_scoped_oauth" },
+  openai: { mode: "api_key" },
   xai,
-  anthropic: { mode: "legacy_scoped_oauth" },
+  anthropic: { mode: "api_key" },
+  "google-vertex": { mode: "api_key" },
+  "amazon-bedrock": { mode: "api_key" },
 });
 
 describe("useWarmDraftSession", () => {
@@ -73,6 +76,28 @@ describe("useWarmDraftSession", () => {
     );
   });
 
+  it("shows a provider_not_connected message as written, without its code", async () => {
+    const message =
+      'Model "noop/default" needs Noop (test), which is not connected. Connect Noop (test) under Settings › Model Providers, or choose a model from a connected provider.';
+    vi.mocked(browserApiFetch).mockResolvedValue(
+      Response.json(
+        { error: message, code: "provider_not_connected", provider: "noop" },
+        { status: 400 }
+      )
+    );
+    const { result } = renderHook(() => useWarmDraftSession(request()));
+
+    await act(async () => {
+      await result.current.warm();
+    });
+    expect(result.current.error).toEqual({
+      message,
+      code: "provider_not_connected",
+      status: 400,
+      terminal: true,
+    });
+  });
+
   it.each([400, 403, 404, 409])(
     "surfaces a terminal %i denial without retrying the same draft",
     async (status) => {
@@ -98,7 +123,7 @@ describe("useWarmDraftSession", () => {
       });
       expect(browserApiFetch).toHaveBeenCalledTimes(1);
 
-      rerender({ launchRequest: request("openai/gpt-6.2-astra") });
+      rerender({ launchRequest: request(TEST_MODELS.reasoning) });
       expect(result.current.error).toBeNull();
       await act(async () => {
         await result.current.warm();
@@ -254,7 +279,7 @@ describe("useWarmDraftSession", () => {
     act(() => {
       warming = result.current.warm();
     });
-    rerender({ launchRequest: request("openai/gpt-6.2-astra") });
+    rerender({ launchRequest: request(TEST_MODELS.reasoning) });
     resolveCreate?.(
       Response.json({ error: "Forbidden", code: "not_team_member" }, { status: 403 })
     );
@@ -273,7 +298,7 @@ describe("useWarmDraftSession", () => {
             openai: { accountId: "a".repeat(32), mode: "provider_account" },
           },
           skillSelection: { mode: "all" },
-          model: "openai/gpt-6.2-sol",
+          model: TEST_MODELS.default,
           harness: "opencode",
           repoName: "background-agents",
           repoOwner: "open-inspect",
@@ -299,7 +324,7 @@ describe("useWarmDraftSession", () => {
     });
     expect(result.current.sessionId).toBe("session-1");
 
-    rerender({ launchRequest: request("openai/gpt-6.2-astra") });
+    rerender({ launchRequest: request(TEST_MODELS.reasoning) });
     await waitFor(() => expect(retireWarmDraftSession).toHaveBeenCalledWith("session-1"));
     expect(result.current.sessionId).toBeNull();
   });
@@ -471,14 +496,14 @@ describe("useWarmDraftSession", () => {
       { initialProps: { launchRequest: request(), warmInLayout: false } }
     );
 
-    rerender({ launchRequest: request("openai/gpt-6.2-astra"), warmInLayout: true });
+    rerender({ launchRequest: request(TEST_MODELS.reasoning), warmInLayout: true });
     await act(async () => {
       await warming;
     });
 
     expect(browserApiFetch).toHaveBeenCalledWith(
       "/api/sessions",
-      expect.objectContaining({ body: JSON.stringify(request("openai/gpt-6.2-astra")) })
+      expect.objectContaining({ body: JSON.stringify(request(TEST_MODELS.reasoning)) })
     );
     await expect(warming).resolves.toBe("session-2");
   });
@@ -497,7 +522,7 @@ describe("useWarmDraftSession", () => {
     act(() => {
       warming = result.current.warm();
     });
-    rerender({ launchRequest: request("openai/gpt-6.2-astra") });
+    rerender({ launchRequest: request(TEST_MODELS.reasoning) });
     resolveCreate?.(Response.json({ sessionId: "stale-session", status: "created" }));
 
     await act(async () => {

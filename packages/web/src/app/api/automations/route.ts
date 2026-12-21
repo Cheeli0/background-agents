@@ -1,6 +1,7 @@
 import { createAutomationRequestSchema } from "@open-inspect/shared/types/automations";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { buildControlPlanePath } from "@/lib/control-plane-query";
@@ -34,6 +35,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const rejection = rejectMissingBrowserSessionCookie(request);
   if (rejection) return rejection;
+  const mediaTypeRejection = enforceJsonBodyContentType(request);
+  if (mediaTypeRejection) return mediaTypeRejection;
 
   try {
     const body = await request.json();

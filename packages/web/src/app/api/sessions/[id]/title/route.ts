@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { parseSessionTitlePatchBody } from "./parse-request";
@@ -7,6 +8,8 @@ import { parseSessionTitlePatchBody } from "./parse-request";
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const rejection = rejectMissingBrowserSessionCookie(request);
   if (rejection) return rejection;
+  const mediaTypeRejection = enforceJsonBodyContentType(request);
+  if (mediaTypeRejection) return mediaTypeRejection;
 
   const { id } = await params;
 

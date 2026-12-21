@@ -8,6 +8,7 @@ import type { AutomationListItem } from "@open-inspect/shared";
 import { TeamAutomations } from "@/components/teams/team-automations";
 import { AutomationCollection } from "./automation-collection";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
+import { TEST_MODELS } from "@open-inspect/shared/models";
 
 expect.extend(matchers);
 afterEach(cleanup);
@@ -44,12 +45,16 @@ const automation: AutomationListItem = {
   scheduleCron: "0 9 * * *",
   scheduleOnceAt: null,
   scheduleTz: "UTC",
-  model: "openai/gpt-6.2-sol",
+  model: TEST_MODELS.default,
   reasoningEffort: null,
   enabled: true,
   nextRunAt: null,
   consecutiveFailures: 0,
   maxRetries: 0,
+  sandboxTimeoutMs: null,
+  maxConcurrentRuns: 1,
+  cancelInProgress: false,
+  commitStatusContext: null,
   createdBy: "user-1",
   userId: null,
   ownerTeamId: null,

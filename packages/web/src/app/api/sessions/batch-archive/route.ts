@@ -1,3 +1,4 @@
+import { enforceJsonBodyContentType } from "@/lib/bff-request-guard";
 import { rejectMissingBrowserSessionCookie } from "@/lib/browser-session-guard";
 import { controlPlaneUserFetch } from "@/lib/control-plane";
 import { relayJsonResponse } from "@/lib/control-plane-json-proxy";
@@ -13,6 +14,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     "Cache-Control": "private, no-store",
   });
   if (rejection) return rejection;
+  const mediaTypeRejection = enforceJsonBodyContentType(request);
+  if (mediaTypeRejection) return mediaTypeRejection;
 
   let body: unknown;
   try {

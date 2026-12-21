@@ -2,6 +2,7 @@ import useSWR from "swr";
 import { z, type ZodType } from "zod";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { browserApiFetch, type BrowserApiPath } from "@/lib/browser-api-fetch";
+import type { ModelProviderId } from "@open-inspect/shared/model-providers";
 import {
   modelProviderAccountDefaultsResponseSchema,
   modelProviderAccountDefaultResponseSchema,
@@ -11,7 +12,6 @@ import {
   providerDeviceAuthorizationIdSchema,
   providerDeviceAuthorizationStatusResponseSchema,
   createModelProviderAccountResponseSchema,
-  legacyProviderCredentialsResponseSchema,
   SUBSCRIPTION_PROVIDER_DISPLAY_METADATA,
   SUBSCRIPTION_PROVIDER_IDS,
   subscriptionProviderIdSchema,
@@ -29,20 +29,15 @@ import {
   type StartProviderAuthorizationCodeResponse,
   type StartProviderDeviceAuthorizationRequest,
   type StartProviderDeviceAuthorizationResponse,
-  type LegacyProviderCredentialsResponse,
-  type LegacyProviderKeyLocation,
   type SubscriptionProviderId,
 } from "@open-inspect/shared/types/provider-accounts";
 
 const ACCOUNTS_KEY = "/api/model-provider-accounts";
 const DEFAULTS_KEY = "/api/model-provider-account-defaults";
-const LEGACY_CREDENTIALS_KEY = "/api/model-provider-accounts/legacy-credentials";
 const providerErrorResponseSchema = z.object({
   error: z.string(),
   retryable: z.boolean().optional(),
 });
-
-export type { LegacyProviderKeyLocation };
 
 export class ProviderResourceError extends Error {
   constructor(
@@ -113,26 +108,11 @@ export function useProviderAccounts() {
     })),
     accounts: (accounts.data ?? []) as ModelProviderAccount[],
     defaults: (defaults.data ?? []) as ModelProviderAccountDefault[],
+    /** False until the defaults have been read: without permission, or while the first read is pending or failed. */
+    defaultsKnown: defaults.data !== undefined,
     loading: accounts.isLoading || defaults.isLoading,
     error: accounts.error ?? defaults.error,
     refresh: async () => Promise.all([accounts.mutate(), defaults.mutate()]),
-  };
-}
-
-export function useLegacyProviderCredentials() {
-  const { hasPermission } = useCurrentUserAuthorization();
-  const canRead = hasPermission("provider_accounts.read");
-  const result = useSWR<LegacyProviderCredentialsResponse>(
-    canRead ? LEGACY_CREDENTIALS_KEY : null,
-    async (path: BrowserApiPath) => {
-      return requestProviderResource(path, legacyProviderCredentialsResponseSchema);
-    }
-  );
-  return {
-    legacyKeys: result.data?.legacyKeys ?? [],
-    loading: result.isLoading,
-    error: result.error,
-    refresh: result.mutate,
   };
 }
 
@@ -278,19 +258,27 @@ export async function archiveProviderAccount(id: string) {
   return requestProviderResourceWithoutContent(`${ACCOUNTS_KEY}/${id}`, { method: "DELETE" });
 }
 
+/** Sets the provider's default connection: a subscription account or an API key id. */
 export async function setProviderAccountDefault(
-  provider: SubscriptionProviderId,
-  providerAccountId: string,
-  unattendedMode: "provider_account" | "api_key"
+  provider: ModelProviderId,
+  providerAccountId: string
 ) {
   return (
     await requestProviderResource(
       `${DEFAULTS_KEY}/${provider}`,
       modelProviderAccountDefaultResponseSchema,
-      {
-        method: "PUT",
-        body: { providerAccountId, unattendedMode },
-      }
+      { method: "PUT", body: { providerAccountId } }
+    )
+  ).default;
+}
+
+/** Sets the provider's default API key, used whenever a session needs a key. */
+export async function setProviderDefaultApiKey(provider: ModelProviderId, keyId: string) {
+  return (
+    await requestProviderResource(
+      `${DEFAULTS_KEY}/${provider}/api-key`,
+      modelProviderAccountDefaultResponseSchema,
+      { method: "PUT", body: { keyId } }
     )
   ).default;
 }

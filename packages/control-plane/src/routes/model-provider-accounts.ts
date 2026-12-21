@@ -1,3 +1,11 @@
+import {
+  apiKeyFieldsSchema,
+  getModelProvider,
+  type ApiKeyFieldValue,
+  type ModelProviderDefinition,
+  type ModelProviderId,
+} from "@open-inspect/shared/model-providers";
+import { isNoopProviderEnabled } from "@open-inspect/shared/models";
 import { parseBody } from "./body";
 import { readBoundedBytes } from "../http/bounded-body";
 import { withinProviderAccessDeadline } from "../auth/provider-access-deadline";
@@ -8,6 +16,7 @@ import {
   connectModelProviderAccountRequestSchema,
   modelProviderAccountDisplayNameSchema,
   modelProviderAccountDefaultRequestSchema,
+  modelProviderDefaultApiKeyRequestSchema,
   modelProviderAccountStatusSchema,
   reconnectModelProviderAccountRequestSchema,
   startProviderAuthorizationCodeRequestSchema,
@@ -24,7 +33,27 @@ import {
   ModelProviderAccountBroker,
   ModelProviderAccountBrokerError,
 } from "../auth/model-provider-account-broker";
-import { ModelProviderAccountStore } from "../db/model-provider-accounts";
+import {
+  validateProviderApiKey,
+  validateProviderFieldsStructure,
+} from "../auth/provider-api-key-validators";
+import { getModelProviderConnectionStatusesWithFields } from "../model-providers/connection-status";
+import {
+  ProviderApiKeyConflictError,
+  ProviderApiKeyNotFoundError,
+  apiKeyExists,
+  createProviderApiKey,
+  deleteProviderApiKey,
+  mergeProviderApiKey,
+  renameProviderApiKey,
+  overlayApiKeyFields,
+  providerApiKeyLookup,
+  readProviderApiKey,
+} from "../db/provider-api-keys";
+import {
+  ModelProviderAccountStore,
+  type ModelProviderAccount,
+} from "../db/model-provider-accounts";
 import { D1ModelProviderAccountAtomicWriter } from "../db/model-provider-account-atomic-writer";
 import { ProviderCredentialStore } from "../db/provider-account-credentials";
 import { ProviderAccountAuthorizationStore } from "../db/provider-account-authorizations";
@@ -33,7 +62,7 @@ import {
   ProviderDefaultStore,
 } from "../db/provider-account-defaults";
 import { SessionIndexStore } from "../db/session-index";
-import { listLegacyProviderCredentials } from "../model-provider-accounts/legacy-provider-credentials";
+import { attachPublicConfig } from "../model-provider-accounts/public-config";
 import {
   ModelProviderAccountService,
   ProviderAccountServiceError,
@@ -49,8 +78,6 @@ import {
 import { admit, dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import type { Env } from "../types";
-import { SessionInternalPaths, type SessionInternalPath } from "../session/contracts";
-import { createSessionRuntimeClient } from "../session/runtime-client";
 import {
   error,
   json,
@@ -67,16 +94,6 @@ const PRIVATE_NO_STORE = "private, no-store" as const;
 const NO_STORE = "no-store" as const;
 const renameSchema = z.strictObject({ displayName: modelProviderAccountDisplayNameSchema });
 const logger = createLogger("router:model-provider-accounts");
-const legacyAccessSchema = z.object({
-  access_token: z.string().min(1),
-  expires_in: z.number().optional(),
-  account_id: z.string().optional(),
-});
-/** Providers that ever had a session-scoped legacy OAuth refresh path. */
-const LEGACY_REFRESH_PATH: Partial<Record<SubscriptionProviderId, SessionInternalPath>> = {
-  openai: SessionInternalPaths.openaiTokenRefresh,
-  xai: SessionInternalPaths.xaiTokenRefresh,
-};
 const providerAuthorizationLogger = createLogger("provider-authorization");
 
 function service(env: Env, ctx: RequestContext): ModelProviderAccountService {
@@ -89,6 +106,23 @@ function service(env: Env, ctx: RequestContext): ModelProviderAccountService {
     modelProviderAccountAdapterRegistry,
     { generateId: () => generateId(), now: () => Date.now() }
   );
+}
+
+/** Account responses carry the non-secret configuration of keyless accounts. */
+function withConfig(env: Env, ctx: RequestContext, accounts: ModelProviderAccount[]) {
+  return attachPublicConfig(
+    accounts,
+    new ProviderCredentialStore(ctx.db, env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY),
+    modelProviderAccountAdapterRegistry
+  );
+}
+
+async function withConfigOne(
+  env: Env,
+  ctx: RequestContext,
+  account: ModelProviderAccount
+): Promise<ModelProviderAccount> {
+  return (await withConfig(env, ctx, [account]))[0];
 }
 
 function authorizationServiceParts(env: Env, ctx: RequestContext) {
@@ -224,18 +258,17 @@ const ACCOUNTS_MANAGE = admit({
 
 export const modelProviderAccountRoutes = new Hono<ControlPlaneHonoEnv>();
 
-modelProviderAccountRoutes.get("/model-provider-accounts/legacy-credentials", ACCOUNTS_READ, (c) =>
-  dispatch(c, async (_request, _env, _params, ctx) =>
-    json({ legacyKeys: await listLegacyProviderCredentials(ctx.db) })
-  )
-);
 modelProviderAccountRoutes.get("/model-provider-accounts", ACCOUNTS_READ, (c) =>
   dispatch(c, async (request, env, _params, ctx) => {
     const query = parseQuery(request, accountListQuerySchema);
     if (query instanceof Response) return query;
     const listed = await service(env, ctx).list(query.provider, query.archived);
     return json({
-      accounts: query.status ? listed.filter((account) => account.status === query.status) : listed,
+      accounts: await withConfig(
+        env,
+        ctx,
+        query.status ? listed.filter((account) => account.status === query.status) : listed
+      ),
     });
   })
 );
@@ -250,7 +283,10 @@ modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE, (c)
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () => {
       const result = await accounts.create(body, ctx.principal.userId);
-      return json(result, result.reconnectedExisting ? 200 : 201);
+      return json(
+        { ...result, account: await withConfigOne(env, ctx, result.account) },
+        result.reconnectedExisting ? 200 : 201
+      );
     });
   })
 );
@@ -392,7 +428,9 @@ modelProviderAccountRoutes.get("/model-provider-accounts/:id", ACCOUNTS_READ, (c
     const id = accountId(params.id);
     if (id instanceof Response) return id;
     const accounts = service(env, ctx);
-    return accountOperation(ctx, async () => json({ account: await accounts.get(id) }));
+    return accountOperation(ctx, async () =>
+      json({ account: await withConfigOne(env, ctx, await accounts.get(id)) })
+    );
   })
 );
 modelProviderAccountRoutes.patch("/model-provider-accounts/:id", ACCOUNTS_MANAGE, (c) =>
@@ -403,7 +441,13 @@ modelProviderAccountRoutes.patch("/model-provider-accounts/:id", ACCOUNTS_MANAGE
     if (body instanceof Response) return body;
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () =>
-      json({ account: await accounts.rename(id, body.displayName, ctx.principal.userId) })
+      json({
+        account: await withConfigOne(
+          env,
+          ctx,
+          await accounts.rename(id, body.displayName, ctx.principal.userId)
+        ),
+      })
     );
   })
 );
@@ -422,7 +466,7 @@ for (const action of ["verify", "disable", "enable"] as const) {
                 action === "enable" ? "active" : "disabled",
                 ctx.principal.userId
               );
-        return json({ account });
+        return json({ account: await withConfigOne(env, ctx, account) });
       });
     })
   );
@@ -439,7 +483,13 @@ modelProviderAccountRoutes.post("/model-provider-accounts/:id/reconnect", ACCOUN
     if (body instanceof Response) return body;
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () =>
-      json({ account: await accounts.reconnect(id, body, ctx.principal.userId) })
+      json({
+        account: await withConfigOne(
+          env,
+          ctx,
+          await accounts.reconnect(id, body, ctx.principal.userId)
+        ),
+      })
     );
   })
 );
@@ -459,9 +509,40 @@ modelProviderAccountRoutes.get("/model-provider-account-defaults", ACCOUNTS_READ
     json({ defaults: await new ProviderDefaultStore(ctx.db).list() })
   )
 );
+/** Provider whose connections can be a default: any catalog provider this deployment exposes. */
+function defaultableProvider(env: Env, value: string): ModelProviderId | Response {
+  const definition = getModelProvider(value);
+  if (!definition || (definition.hidden && !isNoopProviderEnabled(env))) {
+    return error("Unsupported model provider", 400);
+  }
+  return definition.id;
+}
+
+async function defaultOperation(ctx: RequestContext, operation: () => Promise<Response>) {
+  try {
+    return await operation();
+  } catch (cause) {
+    if (cause instanceof ProviderAccountSelectionPolicyError) {
+      return error(cause.message, cause.status);
+    }
+    if (cause instanceof ProviderDefaultConstraintError) {
+      return error(cause.message, 409);
+    }
+    logger.error("provider_account.default_update_failed", {
+      event: "provider_account.default_update_failed",
+      request_id: ctx.request_id,
+      trace_id: ctx.trace_id,
+      error: cause instanceof Error ? cause : String(cause),
+    });
+    return error("Provider default could not be updated", 502);
+  }
+}
+
+// The provider's default connection: a subscription account or an API key. Choosing a key also
+// makes it the default API key.
 modelProviderAccountRoutes.put("/model-provider-account-defaults/:provider", ACCOUNTS_MANAGE, (c) =>
-  dispatch(c, async (request, _env, params, ctx) => {
-    const parsedProvider = provider(params.provider);
+  dispatch(c, async (request, env, params, ctx) => {
+    const parsedProvider = defaultableProvider(env, params.provider);
     if (parsedProvider instanceof Response) return parsedProvider;
     const body = await parseBody(
       request,
@@ -470,70 +551,63 @@ modelProviderAccountRoutes.put("/model-provider-account-defaults/:provider", ACC
     );
     if (body instanceof Response) return body;
     const defaults = new ProviderDefaultStore(ctx.db);
-    try {
-      await new ProviderAccountSelectionPolicy(
+    return defaultOperation(ctx, async () => {
+      const policy = new ProviderAccountSelectionPolicy(
         new ModelProviderAccountStore(ctx.db),
-        modelProviderAccountAdapterRegistry
-      ).validateDefault(parsedProvider, body.providerAccountId);
-      await defaults.set(
-        parsedProvider,
-        body.providerAccountId,
-        body.unattendedMode,
-        ctx.principal.userId
+        modelProviderAccountAdapterRegistry,
+        providerApiKeyLookup(ctx.db)
       );
-      return json({ default: await defaults.get(parsedProvider) });
-    } catch (cause) {
-      if (cause instanceof ProviderAccountSelectionPolicyError) {
-        return error(cause.message, cause.status);
+      // A default may be a key or a subscription account; key-only providers have no accounts.
+      const isKey = await apiKeyExists(ctx.db, parsedProvider, body.providerAccountId);
+      if (!isKey && !subscriptionProviderIdSchema.safeParse(parsedProvider).success) {
+        return error(`Default ${parsedProvider} connection was not found`, 404);
       }
-      if (cause instanceof ProviderDefaultConstraintError) {
-        return error(cause.message, 409);
-      }
-      logger.error("provider_account.default_update_failed", {
-        event: "provider_account.default_update_failed",
-        request_id: ctx.request_id,
-        trace_id: ctx.trace_id,
-        error: cause instanceof Error ? cause : String(cause),
+      await policy.validateConnection({ provider: parsedProvider }, body.providerAccountId, {
+        source: "Default",
       });
-      return error("Provider default could not be updated", 502);
-    }
+      await defaults.set(parsedProvider, body.providerAccountId, ctx.principal.userId);
+      return json({ default: await defaults.get(parsedProvider) });
+    });
   })
+);
+// The provider's default API key, used whenever a session needs a key. A default connection that
+// is itself a key follows it.
+modelProviderAccountRoutes.put(
+  "/model-provider-account-defaults/:provider/api-key",
+  ACCOUNTS_MANAGE,
+  (c) =>
+    dispatch(c, async (request, env, params, ctx) => {
+      const parsedProvider = defaultableProvider(env, params.provider);
+      if (parsedProvider instanceof Response) return parsedProvider;
+      const body = await parseBody(
+        request,
+        modelProviderDefaultApiKeyRequestSchema,
+        "Invalid default API key"
+      );
+      if (body instanceof Response) return body;
+      const defaults = new ProviderDefaultStore(ctx.db);
+      return defaultOperation(ctx, async () => {
+        await new ProviderAccountSelectionPolicy(
+          new ModelProviderAccountStore(ctx.db),
+          modelProviderAccountAdapterRegistry,
+          providerApiKeyLookup(ctx.db)
+        ).validateApiKeyUse({ provider: parsedProvider }, body.keyId, "Default");
+        await defaults.setDefaultApiKey(parsedProvider, body.keyId, ctx.principal.userId);
+        return json({ default: await defaults.get(parsedProvider) });
+      });
+    })
 );
 modelProviderAccountRoutes.delete(
   "/model-provider-account-defaults/:provider",
   ACCOUNTS_MANAGE,
   (c) =>
-    dispatch(c, async (_request, _env, params, ctx) => {
-      const parsedProvider = provider(params.provider);
+    dispatch(c, async (_request, env, params, ctx) => {
+      const parsedProvider = defaultableProvider(env, params.provider);
       if (parsedProvider instanceof Response) return parsedProvider;
       await new ProviderDefaultStore(ctx.db).remove(parsedProvider);
       return new Response(null, { status: 204 });
     })
 );
-
-async function handleLegacyProviderAccess(
-  env: Env,
-  ctx: SandboxRouteContext,
-  sessionId: string,
-  providerId: SubscriptionProviderId
-): Promise<Response> {
-  const legacyPath = LEGACY_REFRESH_PATH[providerId];
-  if (!legacyPath) return error("Provider has no legacy scoped OAuth path", 409);
-  const response = await createSessionRuntimeClient(env, ctx).fetch(sessionId, legacyPath, {
-    method: "POST",
-  });
-  if (!response.ok) return response;
-  const parsed = legacyAccessSchema.safeParse(await response.json().catch(() => null));
-  if (!parsed.success) return error("Provider access unavailable", 503);
-  return json({
-    accessToken: parsed.data.access_token,
-    ...(parsed.data.expires_in === undefined ? {} : { expiresIn: parsed.data.expires_in }),
-    providerMetadata:
-      providerId === "openai" && parsed.data.account_id
-        ? { accountId: parsed.data.account_id }
-        : {},
-  });
-}
 
 const PROVIDER_ACCESS_CALLBACK_TIMEOUT_MS = 7_000;
 
@@ -643,19 +717,15 @@ async function handleProviderAccessWork(
     });
     return error("Session provider auth unavailable", 503);
   }
-  if (!binding) return error("Session provider account is not configured", 404);
-  if (binding.authMode === "legacy_scoped_oauth") {
-    if (rejectedCredentialVersion !== undefined)
-      return error("Rejected-version refresh requires a connected account", 409);
-    return handleLegacyProviderAccess(env, ctx, sessionId, parsedProvider);
-  }
-  if (binding.authMode === "api_key") {
+  // A missing snapshot row means no explicit selection: the default api_key.
+  if (!binding || binding.authMode === "api_key") {
     return error("Session uses API-key mode for this provider", 409);
   }
-  if (
-    modelProviderAccountAdapterRegistry.runtimeCredentialKind(parsedProvider) !==
-    "brokered_access_token"
-  ) {
+  const runtimeKind = modelProviderAccountAdapterRegistry.runtimeCredentialKind(parsedProvider);
+  if (runtimeKind === "none") {
+    return error("Provider is keyless: the sandbox supplies its own credentials", 409);
+  }
+  if (runtimeKind !== "brokered_access_token") {
     // The stored secret only leaves through the runtime-credential route,
     // which applies the account and expiry checks for it.
     return error(
@@ -708,4 +778,174 @@ modelProviderAccountRoutes.post(
   "/sessions/:id/provider-auth/:provider/access-token",
   admit({ ...SCM_AGNOSTIC_SANDBOX_ROUTE, cacheControl: NO_STORE, authorization: NO_AUTHORIZATION }),
   (c) => dispatch(c, handleProviderAccess)
+);
+
+/** Catalog provider with an API-key method that this deployment exposes, or a 400. */
+function apiKeyProvider(env: Env, value: string): ModelProviderDefinition | Response {
+  const definition = getModelProvider(value);
+  if (!definition?.apiKey || (definition.hidden && !isNoopProviderEnabled(env))) {
+    return error("Unsupported model provider", 400);
+  }
+  return definition;
+}
+
+async function providerStatus(env: Env, ctx: RequestContext, definition: ModelProviderDefinition) {
+  const statuses = await getModelProviderConnectionStatusesWithFields(ctx.db, env);
+  return statuses.find((status) => status.id === definition.id);
+}
+
+async function providerStatusResponse(
+  env: Env,
+  ctx: RequestContext,
+  definition: ModelProviderDefinition
+): Promise<Response> {
+  return json({ provider: await providerStatus(env, ctx, definition) });
+}
+
+async function apiKeyOperation(ctx: RequestContext, operation: () => Promise<Response>) {
+  try {
+    return await operation();
+  } catch (cause) {
+    if (cause instanceof ProviderApiKeyNotFoundError) return error("API key not found", 404);
+    if (cause instanceof ProviderApiKeyConflictError) return error(cause.message, 409);
+    logger.error("provider_api_key.operation_failed", {
+      event: "provider_api_key.operation_failed",
+      request_id: ctx.request_id,
+      trace_id: ctx.trace_id,
+      error: cause instanceof Error ? cause : String(cause),
+    });
+    return error("Provider API key operation failed", 502);
+  }
+}
+
+// A provider holds any number of API keys; each is its own connection with an id.
+const API_KEYS_PATH = "/model-providers/:provider/api-keys";
+
+modelProviderAccountRoutes.post(API_KEYS_PATH, ACCOUNTS_MANAGE, (c) =>
+  dispatch(c, async (request, env, params, ctx) => {
+    const definition = apiKeyProvider(env, params.provider);
+    if (definition instanceof Response) return definition;
+    const body = await parseBody(
+      request,
+      z.strictObject({
+        fields: apiKeyFieldsSchema(definition, "replace"),
+        displayName: modelProviderAccountDisplayNameSchema.optional(),
+      }),
+      "Invalid API key fields"
+    );
+    if (body instanceof Response) return body;
+    const invalid = validateProviderFieldsStructure(definition.id, body.fields);
+    if (invalid) return error(invalid, 400);
+    return apiKeyOperation(ctx, async () => {
+      const keyId = await createProviderApiKey(
+        ctx.db,
+        env,
+        definition.id,
+        body.fields,
+        { userId: ctx.principal.userId },
+        body.displayName
+      );
+      return json({ provider: await providerStatus(env, ctx, definition), keyId }, 201);
+    });
+  })
+);
+modelProviderAccountRoutes.patch(`${API_KEYS_PATH}/:keyId`, ACCOUNTS_MANAGE, (c) =>
+  dispatch(c, async (request, env, params, ctx) => {
+    const definition = apiKeyProvider(env, params.provider);
+    if (definition instanceof Response) return definition;
+    const keyId = accountId(params.keyId);
+    if (keyId instanceof Response) return keyId;
+    const body = await parseBody(
+      request,
+      z
+        .strictObject({
+          fields: apiKeyFieldsSchema(definition, "merge").optional(),
+          displayName: modelProviderAccountDisplayNameSchema.optional(),
+        })
+        .refine((value) => value.fields !== undefined || value.displayName !== undefined),
+      "Invalid API key fields"
+    );
+    if (body instanceof Response) return body;
+    const invalid = body.fields && validateProviderFieldsStructure(definition.id, body.fields);
+    if (invalid) return error(invalid, 400);
+    const actor = { userId: ctx.principal.userId };
+    return apiKeyOperation(ctx, async () => {
+      if (body.fields) {
+        await mergeProviderApiKey(
+          ctx.db,
+          env,
+          definition.id,
+          keyId,
+          body.fields,
+          actor,
+          body.displayName
+        );
+      } else {
+        await renameProviderApiKey(ctx.db, env, definition.id, keyId, body.displayName!, actor);
+      }
+      return providerStatusResponse(env, ctx, definition);
+    });
+  })
+);
+modelProviderAccountRoutes.delete(`${API_KEYS_PATH}/:keyId`, ACCOUNTS_MANAGE, (c) =>
+  dispatch(c, async (_request, env, params, ctx) => {
+    const definition = apiKeyProvider(env, params.provider);
+    if (definition instanceof Response) return definition;
+    const keyId = accountId(params.keyId);
+    if (keyId instanceof Response) return keyId;
+    return apiKeyOperation(ctx, async () =>
+      (await deleteProviderApiKey(ctx.db, env, definition.id, keyId))
+        ? new Response(null, { status: 204 })
+        : error("API key not found", 404)
+    );
+  })
+);
+
+const verifyBodySchema = (definition: ModelProviderDefinition) =>
+  z.strictObject({ fields: apiKeyFieldsSchema(definition, "merge").optional() });
+
+/** Check a complete field set against the provider; the response never carries the secret. */
+async function verifyFields(
+  definition: ModelProviderDefinition,
+  fields: Record<string, ApiKeyFieldValue>
+): Promise<Response> {
+  const complete = apiKeyFieldsSchema(definition, "replace").safeParse(fields);
+  if (!complete.success) return error("Invalid API key fields", 400);
+  // Reported as a failed check, like a rejected credential, so the dialog shows the reason.
+  const invalid = validateProviderFieldsStructure(definition.id, complete.data);
+  if (invalid) return json({ ok: false, error: invalid });
+  return json(await validateProviderApiKey(definition.id, complete.data));
+}
+
+// An unsaved key, as typed into the Add dialog.
+modelProviderAccountRoutes.post(`${API_KEYS_PATH}/verify`, ACCOUNTS_MANAGE, (c) =>
+  dispatch(c, async (request, env, params, ctx) => {
+    const definition = apiKeyProvider(env, params.provider);
+    if (definition instanceof Response) return definition;
+    const body = await parseBody(
+      request,
+      z.strictObject({ fields: apiKeyFieldsSchema(definition, "merge") }),
+      "Invalid API key fields"
+    );
+    if (body instanceof Response) return body;
+    return apiKeyOperation(ctx, () =>
+      verifyFields(definition, overlayApiKeyFields({}, body.fields))
+    );
+  })
+);
+// A stored key, optionally with unsaved edits overlaid.
+modelProviderAccountRoutes.post(`${API_KEYS_PATH}/:keyId/verify`, ACCOUNTS_MANAGE, (c) =>
+  dispatch(c, async (request, env, params, ctx) => {
+    const definition = apiKeyProvider(env, params.provider);
+    if (definition instanceof Response) return definition;
+    const keyId = accountId(params.keyId);
+    if (keyId instanceof Response) return keyId;
+    const body = await parseBody(request, verifyBodySchema(definition), "Invalid API key fields");
+    if (body instanceof Response) return body;
+    return apiKeyOperation(ctx, async () => {
+      const stored = await readProviderApiKey(ctx.db, env, definition.id, keyId);
+      if (!stored) return error("API key not found", 404);
+      return verifyFields(definition, overlayApiKeyFields(stored.fields, body.fields ?? {}));
+    });
+  })
 );

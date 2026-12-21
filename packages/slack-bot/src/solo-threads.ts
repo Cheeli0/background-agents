@@ -4,7 +4,7 @@
  *
  * A thread becomes solo for a person when their mention of the bot launches a
  * session in it while they and bots are its only posters, and the session's
- * acknowledgement tells them so. Their later untagged replies then continue
+ * first plan message tells them so. Their later untagged replies then continue
  * that session. Once another person posts, the thread is blocked for good: the
  * bot says so in the thread, and instructions need a mention again.
  *
@@ -97,8 +97,8 @@ export async function readThreadParticipation(
  * and their reply found no record to block. A thread blocked earlier stays
  * blocked, even if the other person's messages are gone from its history.
  * Best effort: any failure leaves the thread unarmed. Returns whether it armed,
- * and the caller puts the solo hint in the acknowledgement update exactly then.
- * That update's result is not checked, so if it fails the thread is armed
+ * and the caller puts the solo hint in the session's first plan message exactly
+ * then. That post's result is not checked, so if it fails the thread is armed
  * without its owner being told.
  */
 export async function armSoloThread(

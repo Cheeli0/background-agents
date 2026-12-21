@@ -1,7 +1,13 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Environment } from "@open-inspect/shared/types/environments";
 import type { ControlPlaneEnv } from "../internal-auth";
-import { checkPublicationAccess, createSession, sendPrompt } from "./control-plane-client";
+import {
+  checkPublicationAccess,
+  createSession,
+  readSessionWork,
+  sendPrompt,
+} from "./control-plane-client";
 import { OUTBOUND_REQUEST_TIMEOUT_MS } from "../request-options";
 import { sha256Hex, verifyServiceSignature } from "@open-inspect/shared/service-auth";
 
@@ -66,7 +72,7 @@ describe("control plane client timeouts", () => {
     const result = createSession(makeEnv(fetch), {
       target,
       harness: "opencode",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.default,
     });
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
@@ -140,9 +146,23 @@ describe("prompt harness refusal", () => {
     });
   });
 
+  it("keeps the control plane's message when the model's provider is not connected", async () => {
+    const message = 'Model "openai/gpt-5.4" needs OpenAI, which is not connected.';
+    const fetch = vi.fn(async () =>
+      okJson({ error: message, code: "provider_not_connected", provider: "openai" }, 400)
+    );
+
+    expect(await sendPrompt(makeEnv(fetch), promptOptions)).toEqual({
+      ok: false,
+      reason: "provider_not_connected",
+      message,
+    });
+  });
+
   it.each([
     { error: "Invalid attachment" },
     { code: "HARNESS_MODEL_INCOMPATIBLE" },
+    { code: "provider_not_connected" },
     { code: "PROMPT_QUEUE_FULL", error: "Prompt queue is full" },
   ])("keeps other refusals transient: %j", async (body) => {
     const fetch = vi.fn(async () => okJson(body, 400));
@@ -215,7 +235,7 @@ describe("control plane client request payloads", () => {
     await createSession(makeEnv(fetch), {
       target,
       harness: "opencode",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.default,
       teamId,
     });
     expect(parseRequestBody(fetch)).toMatchObject({ teamId });
@@ -231,7 +251,7 @@ describe("control plane client request payloads", () => {
       await createSession(makeEnv(fetch), {
         target,
         harness: "opencode",
-        model: "openai/gpt-6.2-sol",
+        model: TEST_MODELS.default,
         directMessage,
       });
       const body = parseRequestBody(fetch);
@@ -251,7 +271,7 @@ describe("control plane client request payloads", () => {
       await createSession(makeEnv(fetch), {
         target,
         harness: "opencode",
-        model: "openai/gpt-6.2-sol",
+        model: TEST_MODELS.default,
       })
     ).toEqual({
       error: {
@@ -272,7 +292,7 @@ describe("control plane client request payloads", () => {
       createSession(makeEnv(fetch), {
         target,
         harness: "opencode",
-        model: "openai/gpt-6.2-sol",
+        model: TEST_MODELS.default,
         reasoningEffort: "high",
         branch: "feature/slack-images",
         slackUserId: "U123",
@@ -293,7 +313,7 @@ describe("control plane client request payloads", () => {
       repoName: "app",
       branch: "feature/slack-images",
       harness: "opencode",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.default,
       reasoningEffort: "high",
       actorDisplayName: "Ada Lovelace",
       actorEmail: "ada@example.com",
@@ -308,14 +328,14 @@ describe("control plane client request payloads", () => {
     await createSession(makeEnv(fetch), {
       target: environmentTarget,
       harness: "opencode",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       branch: "ignored-for-environments",
     });
 
     expect(parseRequestBody(fetch)).toEqual({
       environmentId: "env-1",
       harness: "opencode",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
     });
   });
 
@@ -327,7 +347,7 @@ describe("control plane client request payloads", () => {
     await createSession(makeEnv(fetch), {
       target: noRepositoryTarget,
       harness: "opencode",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
       branch: "ignored-without-a-repository",
     });
 
@@ -335,13 +355,13 @@ describe("control plane client request payloads", () => {
       repoOwner: null,
       repoName: null,
       harness: "opencode",
-      model: "anthropic/claude-sonnet-5-5",
+      model: TEST_MODELS.default,
     });
   });
 
   it.each([
-    ["claude", "anthropic/claude-haiku-4-5"],
-    ["opencode", "openai/gpt-6.2-sol"],
+    ["claude", TEST_MODELS.default],
+    ["opencode", TEST_MODELS.default],
   ] as const)("sends the %s harness with the session model", async (harness, model) => {
     const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       okJson({ sessionId: "session-1", status: "created" })
@@ -366,7 +386,7 @@ describe("control plane client request payloads", () => {
       channel: "C123",
       content: "Use the screenshot",
       authorId: "slack:U123",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.reasoning,
       reasoningEffort: "high",
       attachments: [{ attachmentId: "att-1", name: "screenshot.png" }],
     });
@@ -381,7 +401,7 @@ describe("control plane client request payloads", () => {
     expect(parseRequestBody(fetch, 0)).toEqual({
       content: "Use the screenshot",
       source: "slack",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.reasoning,
       reasoningEffort: "high",
       attachments: [{ attachmentId: "att-1", name: "screenshot.png" }],
     });
@@ -411,7 +431,7 @@ describe("service credential headers", () => {
     await createSession(makeServiceEnv(fetch), {
       target,
       harness: "opencode",
-      model: "openai/gpt-6.2-sol",
+      model: TEST_MODELS.default,
       slackUserId: "U0123",
     });
 
@@ -468,5 +488,44 @@ describe("service credential headers", () => {
 
     expect(result).toEqual({ ok: false, reason: "transient" });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("session work", () => {
+  const page = (count: number) =>
+    okJson({ messages: Array.from({ length: count }, (_, i) => ({ id: `m${i}` })) });
+
+  it("reads pending before processing, so a prompt dispatched between the reads is still seen", async () => {
+    const statuses: string[] = [];
+    // The prompt is pending until the first read is answered, then processing.
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const status = new URL(String(input instanceof Request ? input.url : input)).searchParams.get(
+        "status"
+      )!;
+      statuses.push(status);
+      return page(status === "processing" ? 1 : 0);
+    });
+    await expect(readSessionWork(makeEnv(fetch), "s1", "C123")).resolves.toBe("busy");
+    expect(statuses).toEqual(["pending", "processing"]);
+    const [input] = fetch.mock.calls[0] as [RequestInfo | URL];
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    expect(url.searchParams.get("source")).toBe("slack");
+    expect(url.searchParams.get("purpose")).toBe("slack-post");
+    expect(url.searchParams.get("channel")).toBe("slack:C123");
+  });
+
+  it("stops after the pending read when a prompt is queued", async () => {
+    const fetch = vi.fn(async () => page(1));
+    await expect(readSessionWork(makeEnv(fetch), "s1", "C123")).resolves.toBe("busy");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("is idle when neither read finds a prompt, and unknown when a read fails", async () => {
+    await expect(readSessionWork(makeEnv(vi.fn(async () => page(0))), "s1", "C123")).resolves.toBe(
+      "idle"
+    );
+    await expect(
+      readSessionWork(makeEnv(vi.fn(async () => new Response("no", { status: 503 }))), "s1", "C123")
+    ).resolves.toBe("unknown");
   });
 });

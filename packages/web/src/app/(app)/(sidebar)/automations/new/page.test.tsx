@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import type { ReactNode } from "react";
-import { DEFAULT_MODEL } from "@open-inspect/shared/models";
+import { DEFAULT_MODEL, TEST_MODELS } from "@open-inspect/shared/models";
 import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
 import NewAutomationPage from "./page";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
@@ -20,7 +20,7 @@ let search = "";
 let enabledModelsValue: string[] = [
   DEFAULT_MODEL,
   "anthropic/claude-opus-5-5",
-  "openai/gpt-6.2-sol",
+  TEST_MODELS.reasoning,
 ];
 let canCreate = true;
 let sourceAutomation: Record<string, unknown> | null = null;
@@ -145,7 +145,7 @@ vi.mock("@/components/ui/combobox", () => ({
 
 beforeEach(() => {
   search = "";
-  enabledModelsValue = [DEFAULT_MODEL, "anthropic/claude-opus-5-5", "openai/gpt-6.2-sol"];
+  enabledModelsValue = [DEFAULT_MODEL, "anthropic/claude-opus-5-5", TEST_MODELS.reasoning];
   canCreate = true;
   sourceAutomation = null;
   sourcesById = {};
@@ -378,7 +378,7 @@ describe("NewAutomationPage duplicate", () => {
     triggerType: "schedule",
     scheduleCron: "30 6 * * 1",
     scheduleTz: "UTC",
-    model: "openai/gpt-6.2-sol",
+    model: TEST_MODELS.reasoning,
     reasoningEffort: null,
     eventType: null,
     triggerConfig: null,
@@ -394,7 +394,7 @@ describe("NewAutomationPage duplicate", () => {
 
     expect(screen.getByDisplayValue("Nightly review (copy)")).toBeInTheDocument();
     expect(screen.getByDisplayValue("Review yesterday's commits")).toBeInTheDocument();
-    expect(screen.getByText("gpt-6.2 sol")).toBeInTheDocument();
+    expect(screen.getByText("noop reasoning")).toBeInTheDocument();
     expect(screen.getByText(/duplicating/i)).toBeInTheDocument();
   });
 

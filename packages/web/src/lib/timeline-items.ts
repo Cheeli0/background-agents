@@ -215,8 +215,22 @@ export function buildSessionTimelineItems(
       continue;
     }
     const userMessage = item.event;
+    // A batched turn delivers several original messages under one id: they are its head together.
+    let headEndIndex = index;
+    while (userMessage.messageId) {
+      const next = items[headEndIndex + 1];
+      if (
+        next?.type !== "single" ||
+        next.event.type !== "user_message" ||
+        next.event.messageId !== userMessage.messageId
+      ) {
+        break;
+      }
+      headEndIndex += 1;
+    }
+    const head = items.slice(index, headEndIndex + 1);
 
-    let completionIndex = index + 1;
+    let completionIndex = headEndIndex + 1;
     while (completionIndex < items.length) {
       const candidate = items[completionIndex];
       if (
@@ -233,12 +247,17 @@ export function buildSessionTimelineItems(
       completion.event.type !== "execution_complete" ||
       completion.event.messageId !== userMessage.messageId
     ) {
-      result.push(item);
+      result.push(...head);
+      index = headEndIndex;
       continue;
     }
 
     let finalOutputIndex = -1;
-    for (let candidateIndex = index + 1; candidateIndex < completionIndex; candidateIndex += 1) {
+    for (
+      let candidateIndex = headEndIndex + 1;
+      candidateIndex < completionIndex;
+      candidateIndex += 1
+    ) {
       const candidate = items[candidateIndex];
       if (
         candidate.type === "single" &&
@@ -250,8 +269,8 @@ export function buildSessionTimelineItems(
     }
 
     const activityEndIndex = finalOutputIndex >= 0 ? finalOutputIndex : completionIndex;
-    const activity = items.slice(index + 1, activityEndIndex);
-    result.push(item);
+    const activity = items.slice(headEndIndex + 1, activityEndIndex);
+    result.push(...head);
     result.push({
       type: "work_group",
       messageId: userMessage.messageId,

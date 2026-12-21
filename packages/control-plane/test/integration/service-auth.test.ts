@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import { describe, it, expect, beforeEach } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import {
@@ -312,7 +313,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "slack:U0001",
       body: JSON.stringify({
         title: "Slack-owned session",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
       }),
     });
     expect(created.status).toBe(201);
@@ -398,7 +399,7 @@ describe("sig1 service-credential authentication", () => {
       body: JSON.stringify({
         title: "Linear callback session",
         actorEmail: "creator@linear.test",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
       }),
     });
     expect(created.status).toBe(201);
@@ -421,6 +422,32 @@ describe("sig1 service-credential authentication", () => {
         expect(completionRead.status, `${service} GET ${path}`).not.toBe(403);
       }
     }
+
+    const slackWorkRead = await signedFetch({
+      service: "slack-bot",
+      method: "GET",
+      url: `https://test.local/sessions/${sessionId}/messages?status=pending&limit=1&channel=slack:C1&purpose=slack-post`,
+    });
+    expect(slackWorkRead.status).not.toBe(403);
+    // Without the publication scope the read would skip the channel binding.
+    const unscopedSlackRead = await signedFetch({
+      service: "slack-bot",
+      method: "GET",
+      url: `https://test.local/sessions/${sessionId}/messages?status=pending&limit=1`,
+    });
+    expect(unscopedSlackRead.status).toBe(403);
+    const otherProviderRead = await signedFetch({
+      service: "slack-bot",
+      method: "GET",
+      url: `https://test.local/sessions/${sessionId}/messages?status=pending&limit=1&channel=linear:C1&purpose=slack-post`,
+    });
+    expect(otherProviderRead.status).toBe(403);
+    const linearWorkRead = await signedFetch({
+      service: "linear-bot",
+      method: "GET",
+      url: `https://test.local/sessions/${sessionId}/messages?status=pending&limit=1`,
+    });
+    expect(linearWorkRead.status).toBe(403);
 
     const slackMedia = await signedFetch({
       service: "slack-bot",
@@ -445,7 +472,7 @@ describe("sig1 service-credential authentication", () => {
       method: "POST",
       url: "https://test.local/sessions",
       actor: "slack:U-SUSPENDED",
-      body: JSON.stringify({ title: "Actor session", model: "anthropic/claude-haiku-4-5" }),
+      body: JSON.stringify({ title: "Actor session", model: TEST_MODELS.default }),
     });
     const identity = await new UserStore(env.DB).getIdentity("slack", "U-SUSPENDED");
     await env.DB.prepare("UPDATE users SET suspended_at = 1 WHERE id = ?")
@@ -488,7 +515,7 @@ describe("sig1 service-credential authentication", () => {
       method: "POST",
       url: "https://test.local/sessions",
       actor: "slack:U-VIEWER",
-      body: JSON.stringify({ title: "Viewer session", model: "anthropic/claude-haiku-4-5" }),
+      body: JSON.stringify({ title: "Viewer session", model: TEST_MODELS.default }),
     });
 
     expect(response.status).toBe(403);
@@ -516,7 +543,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "slack:U-FIRST-CONTACT-VIEWER",
       body: JSON.stringify({
         title: "Must not be created",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "viewer@corp.test",
       }),
     });
@@ -613,7 +640,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "slack:U-FIRST-CONTACT-MEMBER",
       body: JSON.stringify({
         title: "Readable after claim extraction",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "member@corp.test",
       }),
     });
@@ -652,7 +679,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "linear:FIRST-CONTACT-SUSPENDED",
       body: JSON.stringify({
         title: "Must not be created",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "suspended@corp.test",
       }),
     });
@@ -685,7 +712,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "slack:U-FIRST-CONTACT-UNASSIGNED",
       body: JSON.stringify({
         title: "Must not be created",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "unassigned@corp.test",
       }),
     });
@@ -751,7 +778,7 @@ describe("sig1 service-credential authentication", () => {
         body: JSON.stringify({
           ...target,
           title: "Must not use the target",
-          model: "anthropic/claude-haiku-4-5",
+          model: TEST_MODELS.default,
           actorEmail: "constrained@corp.test",
         }),
       });
@@ -776,7 +803,7 @@ describe("sig1 service-credential authentication", () => {
       "U-FIRST-CONTACT-FORBIDDEN-BODY",
       JSON.stringify({
         title: "Forbidden body",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "body-target@corp.test",
         userId: "caller-controlled-user",
       }),
@@ -851,7 +878,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "slack:U-KNOWN-IMMUTABLE",
       body: JSON.stringify({
         title: "Known actor remains canonical",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "conflicting-viewer@corp.test",
       }),
     });
@@ -884,7 +911,7 @@ describe("sig1 service-credential authentication", () => {
       actor: "github:987654321",
       body: JSON.stringify({
         title: "GitHub email is cosmetic",
-        model: "anthropic/claude-haiku-4-5",
+        model: TEST_MODELS.default,
         actorEmail: "github-body-target@corp.test",
       }),
     });
@@ -906,7 +933,7 @@ describe("sig1 service-credential authentication", () => {
         url: "https://test.local/sessions",
         body: JSON.stringify({
           title: "Actorless session",
-          model: "anthropic/claude-haiku-4-5",
+          model: TEST_MODELS.default,
         }),
       });
       expect(response.status, service).toBe(service === "web" ? 401 : 403);

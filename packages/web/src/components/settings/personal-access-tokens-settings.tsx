@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNow } from "@/hooks/use-now";
 import { toast } from "sonner";
 import {
@@ -22,10 +22,11 @@ import {
 } from "@/hooks/use-personal-access-tokens";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import {
-  PERSONAL_ACCESS_TOKEN_PERMISSION_COPY,
   personalAccessTokenPermissionLabel,
+  readOnlyPermissions,
 } from "@/lib/personal-access-token-permissions";
 import { copyToClipboard } from "@/lib/format";
+import { hostedMcpUrl } from "@/lib/hosted-mcp";
 import { useAuthSession } from "@/lib/auth-session";
 import {
   formatLastUsed,
@@ -48,35 +49,20 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  DEFAULT_LIFETIME_DAYS,
+  fitLifetime,
+  lifetimeChoices,
+  lifetimeLabel,
+} from "@/lib/personal-access-token-lifetimes";
+import { OAuthClientBadge } from "./oauth-client-badge";
 import { PersonalAccessTokenPermissionPicker } from "./personal-access-token-permission-picker";
 import { useSettingsUnsavedChanges } from "./settings-navigation-guard";
-
-const LIFETIME_DAYS = [7, 30, 90, 180, 365] as const;
-const DEFAULT_LIFETIME_DAYS = 30;
 
 interface Draft {
   name: string;
   expiresInDays: number;
   permissions: ReadonlySet<PersonalAccessTokenGrantablePermission>;
-}
-
-/** The lifetimes on offer under a cap: the standard choices within it, and the cap itself. */
-function lifetimeChoices(maxLifetimeDays: number): number[] {
-  const within = LIFETIME_DAYS.filter((days) => days <= maxLifetimeDays);
-  return within.includes(maxLifetimeDays as (typeof LIFETIME_DAYS)[number])
-    ? within
-    : [...within, maxLifetimeDays];
-}
-
-/** `days` when it is on offer; otherwise the longest choice under it, or else the shortest. */
-function fitLifetime(days: number, lifetimes: readonly number[]): number {
-  if (lifetimes.includes(days)) return days;
-  return lifetimes.filter((choice) => choice <= days).at(-1) ?? lifetimes[0] ?? days;
-}
-
-function lifetimeLabel(days: number): string {
-  if (days === 365) return "1 year";
-  return days === 1 ? "1 day" : `${days} days`;
 }
 
 /**
@@ -133,6 +119,14 @@ function PersonalAccessTokensPanel() {
   // Issuing waits for the policy: choices offered before it loads could be ones it forbids.
   const canIssue = policy?.enabled === true;
   const disabled = policy?.enabled === false;
+  const webOrigin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => null
+  );
+  // Offered only while the server answers: tokens on, and MCP clients not turned off.
+  const mcpUrl =
+    policy?.enabled === true && policy.mcpEnabled !== false ? hostedMcpUrl(webOrigin) : null;
 
   // The policy can change while a draft is open, so the form shows, and submits, the draft held to
   // the current lifetimes and permissions.
@@ -216,10 +210,18 @@ function PersonalAccessTokensPanel() {
         )}
       </div>
       <p className="mb-6 text-sm text-muted-foreground">
-        Personal access tokens let tools such as the Open-Inspect MCP server call the API as you. A
+        Personal access tokens let tools such as MCP clients and scripts call the API as you. A
         token can do only what you grant it, and never more than your role allows. Tokens cannot
         create or revoke tokens.
       </p>
+
+      {mcpUrl && (
+        <p className="mb-6 text-sm text-muted-foreground" data-testid="hosted-mcp-hint">
+          To connect an MCP client, add <code>{mcpUrl}</code> <CopyMcpUrlButton url={mcpUrl} /> and
+          sign in when it asks, or send it a token you create here. A token issued to an app that
+          signs in appears below, marked with the app&apos;s host.
+        </p>
+      )}
 
       {disabled && (
         <div
@@ -283,8 +285,10 @@ function PersonalAccessTokensPanel() {
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke access token</AlertDialogTitle>
             <AlertDialogDescription>
-              {revokeTarget?.name} stops working immediately. Anything using it will need a new
-              token.
+              {revokeTarget?.name} stops working immediately.{" "}
+              {revokeTarget?.oauthClientId
+                ? "Whatever is using it will need to sign in again."
+                : "Anything using it will need a new token."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -319,9 +323,7 @@ function TokenForm({
   onSubmit: () => void;
   onCancel: () => void;
 }) {
-  const readOnly = holdable.filter(
-    (permission) => PERSONAL_ACCESS_TOKEN_PERMISSION_COPY[permission].readOnly
-  );
+  const readOnly = readOnlyPermissions(holdable);
 
   return (
     <form
@@ -431,6 +433,7 @@ function TokenRow({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">{token.name}</span>
             <code className="font-mono text-xs text-muted-foreground">{token.displayPrefix}…</code>
+            {token.oauthClientId && <OAuthClientBadge clientId={token.oauthClientId} />}
             {expired && <Badge className="bg-destructive-muted text-destructive">Expired</Badge>}
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -459,6 +462,25 @@ function TokenRow({
         </Button>
       </div>
     </li>
+  );
+}
+
+function CopyMcpUrlButton({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      type="button"
+      size="icon"
+      variant="ghost"
+      className="inline-flex size-6 align-middle"
+      aria-label="Copy MCP server URL"
+      onClick={async () => {
+        if (await copyToClipboard(url)) setCopied(true);
+        else toast.error("Copy failed; select the URL and copy it manually");
+      }}
+    >
+      {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+    </Button>
   );
 }
 

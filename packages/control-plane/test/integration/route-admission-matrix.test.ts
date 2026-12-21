@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 /**
  * Drives every catalog route through the deployed Worker with each credential
  * class it can meet, so each endpoint has one Request/Response observation of
@@ -73,7 +74,7 @@ function automation(id: string, userId: string): AutomationRow {
     event_type: null,
     trigger_config: null,
     trigger_auth_data: null,
-    model: "anthropic/claude-sonnet-5-5",
+    model: TEST_MODELS.default,
     reasoning_effort: null,
     enabled: 1,
     next_run_at: null,
@@ -142,6 +143,17 @@ async function createReadySession(): Promise<string> {
   const { stub, sessionName } = await initSession({ userId: BROWSER_USER_ID });
   await waitForSandboxStatus(stub, "failed");
   return sessionName;
+}
+
+/**
+ * Creating a session needs a model whose provider is connected; with an empty body it would fall
+ * back to the default model and be refused, hiding whether the owner was admitted.
+ */
+function ownerRequestBody(route: RouteContract): string {
+  if (route.method === "POST" && route.path === "/sessions") {
+    return JSON.stringify({ model: TEST_MODELS.default });
+  }
+  return "{}";
 }
 
 async function bodyText(response: Response): Promise<string> {
@@ -238,7 +250,7 @@ describe("route admission matrix", { timeout: MATRIX_TIMEOUT_MS }, () => {
       const response = await serviceFetch(url, {
         method: route.method,
         redirect: "manual",
-        ...(isMutation(route) ? { body: "{}" } : {}),
+        ...(isMutation(route) ? { body: ownerRequestBody(route) } : {}),
       });
       const identity = `${route.method} ${route.path}`;
       observed.push(`${identity} ${outcome("owner", response.status)}`);
@@ -662,7 +674,7 @@ describe("route admission sentinel", { timeout: MATRIX_TIMEOUT_MS }, () => {
       const identity = `${route.method} ${route.path}`;
       const response = await send(sentinelUrl(route), route.method, token);
       expect(await reachedSentinel(response, identity), `${identity} [personal access token]`).toBe(
-        route.personalAccessTokens === "accept"
+        route.personalAccessTokens !== undefined
       );
     }
   });

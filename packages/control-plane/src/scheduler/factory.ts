@@ -27,6 +27,7 @@ import { createRequestMetrics } from "../db/instrumented-sql-database";
 import { TeamRepositoryGrantStore } from "../db/team-repository-grants";
 import { TeamStore } from "../db/teams";
 import { validateHarnessExecution } from "../harness-admission";
+import { getProviderConnections } from "../model-providers/connection-status";
 import { createSessionMemorySelector } from "../memory/session-memory-selector-factory";
 import { initializeSession } from "../session/initialize";
 import { resolveSessionScopedSettings } from "../session/integration-settings-resolution";
@@ -47,7 +48,9 @@ import { SlackBotTriggerPolicy } from "./slack-bot-trigger-policy";
 import { WebhookEventHandler } from "./webhook-event-handler";
 import { SlackChannelStore } from "../db/slack-channel-store";
 import { admitGitHubEvent } from "../automation/github-event-admission";
-import { enqueueAutomationFirstPrompt } from "./session-prompt";
+import { cancelSupersededSession, enqueueAutomationFirstPrompt } from "./session-prompt";
+import { AutomationCommitStatusService } from "./commit-status-service";
+import { createSourceControlProviderFromEnv } from "../source-control";
 
 /** Assemble scheduler collaborators without starting database or network work. */
 export function createScheduler(
@@ -119,6 +122,8 @@ export function createScheduler(
     store,
     sessions,
     enqueueFirstPrompt: (input) => enqueueAutomationFirstPrompt(env, input),
+    cancelSession: (sessionId, automationId) =>
+      cancelSupersededSession(env, sessionId, `automation:${automationId}`),
     continuity,
     executionDeadlineMs: resolveDeadlineMs,
     clock: Date,
@@ -131,7 +136,10 @@ export function createScheduler(
     grants: new TeamRepositoryGrantStore(db),
     resolveProviderAuth: (automationId, harness) =>
       resolveAutomationProviderAuth(db, automationId, harness),
-    validateHarness: (input, modes) => validateHarnessExecution(db, input, modes),
+    // A saved model whose provider has since been disconnected fails the run with a
+    // configuration error naming the provider; it never falls back to another model.
+    validateHarness: async (input, modes) =>
+      validateHarnessExecution(db, input, modes, await getProviderConnections(db, env)),
   });
   const attribution = new AutomationAttributionService({ users, scmProvider, db, env, log });
   const failures = new AutomationFailureService(store, log);
@@ -144,13 +152,23 @@ export function createScheduler(
     attribution,
     isAuthorized: (request) => isAutomationExecutionAuthorized(db, request),
     resolveRepositories: (repositories) => resolveAutomationRepositories(env, repositories),
+    cancelSession: (sessionId, automationId) =>
+      cancelSupersededSession(env, sessionId, `automation:${automationId}`),
     clock: Date,
     crypto: schedulerCrypto,
+    log,
+  });
+  let commitStatusProvider: ReturnType<typeof createSourceControlProviderFromEnv> | undefined;
+  const commitStatus = new AutomationCommitStatusService({
+    provider: () => (commitStatusProvider ??= createSourceControlProviderFromEnv(env)),
+    store,
+    webAppUrl: env.WEB_APP_URL,
     log,
   });
   const recovery = new AutomationRecoveryService({
     store,
     failures,
+    commitStatus,
     executionDeadlineMs: resolveDeadlineMs,
     clock: Date,
     log,
@@ -185,9 +203,11 @@ export function createScheduler(
     admitGitHubEvent: (event, fire) => admitGitHubEvent(db, event, fire, log),
     slack: slackEvents,
     webhook: webhookEvents,
+    commitStatus,
     log,
   });
   return new Scheduler({
+    commitStatus,
     store,
     events,
     continuity,

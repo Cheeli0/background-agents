@@ -47,7 +47,7 @@ export const sessionRowSchema = z.object({
   current_sha: z.string().nullable(),
   agent_session_id: z.string().nullable(), // The agent's own conversation id
   harness: harnessIdSchema, // Agent harness the session runs on; fixed at create
-  model: z.string(), // LLM model to use (e.g., "anthropic/claude-haiku-4-5")
+  model: z.string(), // LLM model to use (e.g., "anthropic/claude-haiku-5-5")
   reasoning_effort: z.string().nullable(), // Reasoning effort level (e.g., "high", "max")
   status: sessionStatusSchema,
   status_revision: z.number(),
@@ -144,6 +144,25 @@ export const messageRowSchema = z.object({
 });
 
 export type MessageRow = z.infer<typeof messageRowSchema>;
+
+/** One original message of a batched turn: see `message_batch_members` in the schema. */
+export const messageBatchMemberRowSchema = z.object({
+  member_id: z.string(),
+  lead_id: z.string(),
+  position: z.number().int(),
+  author_id: z.string(),
+  source: messageSourceSchema,
+  content: z.string(),
+  attachments: z.string().nullable(),
+  origin_context: z.string().nullable(),
+  client_request_id: z.string().nullable(),
+  request_fingerprint: z.string().nullable(),
+  autofix_feedback_key: z.string().nullable(),
+  autofix_pr_key: z.string().nullable(),
+  created_at: z.number(),
+});
+
+export type MessageBatchMemberRow = z.infer<typeof messageBatchMemberRowSchema>;
 
 export const sessionAttachmentRowSchema = z.object({
   id: z.string(),

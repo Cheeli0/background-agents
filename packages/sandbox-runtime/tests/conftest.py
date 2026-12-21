@@ -43,6 +43,16 @@ def isolate_sandbox_credentials(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_bedrock_state():
+    """The Bedrock credentials live in module state after boot; start each test without."""
+    from sandbox_runtime import bedrock_provider
+
+    bedrock_provider.reset_for_tests()
+    yield
+    bedrock_provider.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def isolate_runtime_file_paths(tmp_path, monkeypatch):
     """Redirect the runtime's fixed file paths to per-test locations.
 
@@ -70,6 +80,22 @@ def isolate_runtime_file_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "sandbox_runtime.image_environment.IMAGE_ENVIRONMENT_PATH", image_environment_path
     )
+    # Boot writes Vertex key files to the ephemeral dirs and deletes stale ones
+    # in the OpenCode config dir; never the live session's.
+    monkeypatch.setattr(
+        "sandbox_runtime.vertex_provider.EPHEMERAL_CREDENTIALS_DIR", tmp_path / "run-oi"
+    )
+    monkeypatch.setattr("sandbox_runtime.vertex_provider.SHM_CREDENTIALS_DIR", tmp_path / "shm-oi")
+    # build_supervisor() passes the resolved OpenCode config dir for stale-key
+    # cleanup; tests that set OPENCODE_CONFIG_DIR/HOME must not make that real.
+    from sandbox_runtime import vertex_provider
+
+    real_prepare = vertex_provider.prepare_credentials
+
+    def prepare_in_test_dirs(environ, _legacy_config_dir, *args, **kwargs):
+        return real_prepare(environ, tmp_path / "legacy-opencode-config", *args, **kwargs)
+
+    monkeypatch.setattr("sandbox_runtime.entrypoint.prepare_credentials", prepare_in_test_dirs)
     # Boot tests must never download a catalog into the live session's state.
     monkeypatch.setenv("OPENCODE_MODELS_PATH", str(tmp_path / "models.json"))
     monkeypatch.setattr(
@@ -90,6 +116,7 @@ def wire_opencode_transport(bridge: "AgentBridge", http_client: Any) -> Any:
     harness = OpencodeHarness(
         client=OpenCodeClient(
             base_url=f"http://localhost:{bridge.opencode_port}",
+            password="test-password",
             log=bridge.log,
             http_client=http_client,
         ),
@@ -200,7 +227,6 @@ __all__ = [
     "MockResponse",
     "PromptLimits",
     "ScriptedHarness",
-    "oc_message_id",
     "set_prompt_limits",
     "stream_opencode_events",
     "wire_opencode_transport",
@@ -225,16 +251,3 @@ class MockResponse:
                 request=httpx.Request("GET", "http://test"),
                 response=httpx.Response(self.status_code),
             )
-
-
-def oc_message_id(timestamp_ms: int, counter: int, suffix: str = "a") -> str:
-    """Build a valid OpenCode ascending message ID at a chosen creation point.
-
-    Mirrors OpenCodeIdentifier's format: ``msg_`` + 12 hex chars encoding
-    ``timestamp_ms * 0x1000 + counter`` + 14 base62 chars. Deterministic
-    inputs let boundary tests place IDs immediately before, at, or after a
-    prompt's user message instead of relying on ad-hoc strings that happen
-    to compare in the desired order.
-    """
-    encoded = (timestamp_ms * 0x1000 + counter) & 0xFFFFFFFFFFFF
-    return "msg_" + encoded.to_bytes(6, byteorder="big").hex() + (suffix * 14)[:14]

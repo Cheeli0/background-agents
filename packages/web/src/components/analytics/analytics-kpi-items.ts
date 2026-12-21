@@ -14,8 +14,16 @@ import {
   getCostPerMergedPullRequest,
   getDailyPullRequestCounts,
   getDailySessionCounts,
+  formatAnalyticsErrorRate,
+  getAutomationRunFailureRate,
+  getMonthlySpendRunRate,
+  getReliabilityTotals,
+  getTurnErrorRate,
+  getWindowSpend,
   getPullRequestAcceptanceRate,
   getSubscriptionShare,
+  RUN_RATE_DAYS,
+  RUN_RATE_PERIOD_DAYS,
 } from "@/lib/analytics";
 import type { AnalyticsKpiGroup, AnalyticsKpiItem } from "./analytics-kpis";
 
@@ -98,6 +106,11 @@ export function getCostKpis(dashboard: AnalyticsDashboardResponse): AnalyticsKpi
       detail: `${formatAnalyticsCost(summary.avgCost)} per session`,
     },
     {
+      label: "Run rate",
+      value: `${formatAnalyticsCost(getMonthlySpendRunRate(dashboard))}/mo`,
+      detail: `${RUN_RATE_DAYS}-day average × ${RUN_RATE_PERIOD_DAYS}`,
+    },
+    {
       label: "Cache hit ratio",
       value: formatAnalyticsRatio(cacheHitRatio),
       detail: "Of input read from cache",
@@ -123,6 +136,33 @@ export function getCostKpis(dashboard: AnalyticsDashboardResponse): AnalyticsKpi
     });
   }
   return items;
+}
+
+export function getReliabilityKpis(dashboard: AnalyticsDashboardResponse): AnalyticsKpiItem[] {
+  const totals = getReliabilityTotals(dashboard);
+  const runs = dashboard.reliability.automationRuns;
+  // Failed-turn cost is booked per day, so divide by spend booked on the same days.
+  const spend = getWindowSpend(dashboard);
+  return [
+    {
+      label: "Turn error rate",
+      value: formatAnalyticsErrorRate(getTurnErrorRate(totals)),
+      detail: `${formatAnalyticsCount(totals.failedTurns)} of ${formatAnalyticsCount(totals.turns)} turns failed`,
+    },
+    {
+      label: "Spend on failed turns",
+      value: formatAnalyticsCost(totals.failedCost),
+      detail:
+        spend > 0
+          ? `${formatAnalyticsErrorRate(totals.failedCost / spend)} of spend ended in an error`
+          : "No spend in range",
+    },
+    {
+      label: "Automation runs failed",
+      value: formatAnalyticsErrorRate(getAutomationRunFailureRate(runs)),
+      detail: `${formatAnalyticsCount(runs.failed)} of ${formatAnalyticsCount(runs.runs)} finished runs`,
+    },
+  ];
 }
 
 export function getPullRequestKpis(dashboard: AnalyticsDashboardResponse): AnalyticsKpiItem[] {

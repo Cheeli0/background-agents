@@ -13,6 +13,7 @@ from src import web_api
 from src.sandbox import manager as manager_module
 from src.sandbox.launch_policy import DockerImageUnavailableError, InvalidDockerSettingsError
 from src.sandbox.manager import DEFAULT_SANDBOX_TIMEOUT_SECONDS
+from tests.noop_models import NOOP_MODEL, NOOP_PROVIDER
 
 
 def _patch_auth(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,7 +86,7 @@ async def _call_create_sandbox(request: dict, *, with_identity: bool = True, **h
         "x_sandbox_id": None,
         **headers,
     }
-    return await web_api.api_create_sandbox.get_raw_f()(
+    return await web_api.api_create_sandbox.local(
         {**VCS_IDENTITY, **request} if with_identity else request,
         **request_headers,
     )
@@ -100,7 +101,7 @@ async def _call_restore_sandbox(request: dict, *, with_identity: bool = True, **
         "x_sandbox_id": None,
         **headers,
     }
-    return await web_api.api_restore_sandbox.get_raw_f()(
+    return await web_api.api_restore_sandbox.local(
         {**VCS_IDENTITY, **request} if with_identity else request,
         **request_headers,
     )
@@ -162,7 +163,7 @@ async def test_sandbox_requests_reject_invalid_typed_fields(monkeypatch, call, p
 
 @pytest.mark.parametrize("endpoint", [web_api.api_create_sandbox, web_api.api_restore_sandbox])
 def test_sandbox_endpoints_do_not_bind_github_app_secrets(endpoint):
-    assert [secret.name for secret in endpoint.spec.secrets] == [
+    assert [secret.name for secret in endpoint._spec_.secrets] == [
         "internal-api",
     ]
 
@@ -338,7 +339,7 @@ async def test_sandbox_generic_failures_raise_500_and_log_request(monkeypatch, c
 
 
 @pytest.mark.asyncio
-async def test_missing_repository_image_raises_410(monkeypatch, fake_llm_secret):
+async def test_missing_repository_image_raises_410(monkeypatch):
     _patch_auth(monkeypatch)
     error = MagicMock()
     monkeypatch.setattr(web_api.log, "error", error)
@@ -359,7 +360,6 @@ async def test_missing_repository_image_raises_410(monkeypatch, fake_llm_secret)
 
     assert exc_info.value.status_code == 410
     assert exc_info.value.detail == "Repository image unavailable"
-    fake_llm_secret[0].hydrate.aio.assert_awaited_once_with()
     create.aio.assert_awaited_once()
     error.assert_called_once_with(
         "sandbox.repository_image_unavailable",
@@ -370,34 +370,6 @@ async def test_missing_repository_image_raises_410(monkeypatch, fake_llm_secret)
         session_id=None,
         sandbox_id=None,
     )
-
-
-@pytest.mark.asyncio
-async def test_missing_secret_for_repository_image_returns_500(monkeypatch):
-    from modal.exception import NotFoundError
-
-    _patch_auth(monkeypatch)
-    create = SimpleNamespace(aio=AsyncMock())
-    monkeypatch.setattr(manager_module.modal.Sandbox, "create", create)
-    secret = SimpleNamespace(
-        hydrate=SimpleNamespace(aio=AsyncMock(side_effect=NotFoundError("secret not found")))
-    )
-    monkeypatch.setattr(manager_module.modal.Secret, "from_name", lambda _name: secret)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await _call_create_sandbox(
-            {
-                **CREATE_REQUEST,
-                "repo_owner": "acme",
-                "repo_name": "repo",
-                "repo_image_id": "repo-image-1",
-            }
-        )
-
-    assert exc_info.value.status_code == 500
-    assert exc_info.value.detail == "Internal server error"
-    assert isinstance(exc_info.value.__cause__, NotFoundError)
-    create.aio.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -658,8 +630,8 @@ async def test_restore_sandbox_never_resolves_or_forwards_static_clone_token(
             "snapshot_image_id": "img-abc",
             "session_config": {
                 "session_id": "sess-1",
-                "provider": "anthropic",
-                "model": "claude-sonnet-4-6",
+                "provider": NOOP_PROVIDER,
+                "model": NOOP_MODEL,
                 **repo_fields,
             },
             "control_plane_url": "https://control-plane.example",
@@ -801,8 +773,8 @@ async def test_restore_sandbox_rejects_partial_repo_context(monkeypatch, session
             {
                 "snapshot_image_id": "img-abc",
                 "session_config": {
-                    "provider": "anthropic",
-                    "model": "claude-sonnet-4-6",
+                    "provider": NOOP_PROVIDER,
+                    "model": NOOP_MODEL,
                     **session_config,
                 },
                 "control_plane_url": "https://control-plane.example",
@@ -924,7 +896,7 @@ def test_session_config_helper_ignores_null_wire_values():
     )
 
     assert config.provider == "anthropic"
-    assert config.model == "claude-sonnet-4-6"
+    assert config.model == "claude-sonnet-5-5"
     assert config.branch is None
 
 

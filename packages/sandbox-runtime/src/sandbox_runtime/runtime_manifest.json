@@ -1,9 +1,9 @@
 {
-  "runtimeVersion": "v81-managed-mcp-token-coalescing",
-  "generation": 81,
+  "runtimeVersion": "v85-python-3-14-token-coalescing",
+  "generation": 85,
   "minimumCompatibleGeneration": 62,
   "minimumPreservationGeneration": 71,
-  "minimumRebuildGeneration": 80,
+  "minimumRebuildGeneration": 84,
   "harnessMinimumGeneration": {
     "claude": 76,
     "opencode": 76,

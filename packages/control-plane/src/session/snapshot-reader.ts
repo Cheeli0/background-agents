@@ -17,6 +17,7 @@ import { resolvePublicSessionId } from "./public-session-id";
 import { safeParseTunnelUrls } from "./tunnel-urls";
 import type { ArtifactRepository } from "./artifact-repository";
 import type { MessageRepository } from "./message-repository";
+import type { PromptQueueItem } from "@open-inspect/shared/types/server-messages";
 import type { SandboxStateReader } from "./sandbox-ports";
 import type { SessionCoreRepository } from "./session-core-repository";
 import type { SessionEventStream } from "./event-stream";
@@ -35,6 +36,8 @@ export interface SessionSnapshotReaderDeps {
   sessionCoreRepository: SessionCoreRepository;
   sandboxRepository: SandboxStateReader;
   messageRepository: MessageRepository;
+  /** The attributed prompt queue, as the live `prompt_queue_updated` broadcast sends it. */
+  listPromptQueue: () => PromptQueueItem[];
   artifactRepository: ArtifactRepository;
   messageService: MessageService;
   eventStream: SessionEventStream;
@@ -78,7 +81,7 @@ export class SessionSnapshotReader {
         session: local.session,
         artifacts: this.deps.messageService.listArtifacts().artifacts,
         timeline: this.deps.eventStream.getReplay(),
-        promptQueue: this.deps.messageRepository.listPromptQueue(),
+        promptQueue: this.deps.listPromptQueue(),
         spawnError: local.sandbox?.last_spawn_error ?? null,
         bootPhase: parseStoredSandboxBootPhase(local.sandbox?.boot_phase ?? null),
       };
