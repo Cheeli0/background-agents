@@ -70,6 +70,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
     }
     throw cause;
   }
+  // react-doctor-disable-next-line react-doctor/clickjacking-redirect-risk -- returnTo went through safeReturnTo above, so it is a same-origin path or undefined
   if (session) redirect(returnTo ?? "/");
 
   let providers;
