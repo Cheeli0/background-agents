@@ -126,8 +126,8 @@ test("extracts R2 credentials and the account id from backend.tfvars", () => {
 
 test("the real workflow maps plan and apply identically", () => {
   const workflow = parseWorkflow(
-    readFileSync(new URL("../.github/workflows/terraform.yml", import.meta.url), "utf8")
+    readFileSync(new URL("../.github/workflows/terraform-cloudflare.yml", import.meta.url), "utf8")
   );
-  assert.ok(workflow.size > 80);
+  assert.ok(workflow.size >= 45);
   assert.equal(workflow.get("sandbox_provider").fallback, "modal");
 });

@@ -87,9 +87,10 @@ const MIGRATIONS_WITH_SCHEDULER_RETIREMENT = [
 ];
 
 // The image-build schedule must match IMAGE_BUILD_SCHEDULER_CRON in
-// packages/control-plane/src/image-builds/scheduler.ts, and the draft sweep
-// ABANDONED_DRAFT_SWEEP_CRON in abandoned-draft-sweep.ts (scheduled-jobs.test.ts
-// checks both).
+// packages/control-plane/src/image-builds/scheduler.ts, the draft sweep
+// ABANDONED_DRAFT_SWEEP_CRON in abandoned-draft-sweep.ts, and session retention
+// SESSION_AUTO_ARCHIVE_CRON in auto-archive-policy.ts (scheduled-jobs.test.ts
+// checks them).
 export const CONTROL_PLANE_CRONS = Object.freeze([
   "* * * * *",
   "7,37 * * * *",
