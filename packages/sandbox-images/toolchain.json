@@ -24,22 +24,22 @@
     }
   },
   "chrome": {
-    "version": "159.0.8154.59",
-    "sha256": "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423"
+    "version": "159.0.8154.112",
+    "sha256": "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb"
   },
-  "opencode": "2.5.1",
+  "opencode": "2.6.6",
   "opencodeMinimum": "2.2.6",
   "opencodeMinimumReason": "OpenCode 2.2.5 never finishes a shell call whose command contains a NUL byte, so the prompt hangs until its maximum duration; 2.2.6 fails the call instead. OpenCode 1.x speaks none of the /api server, session event stream and plugin format the runtime drives.",
-  "agentBrowser": "0.45.0",
-  "agentBrowserSha256": "5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087",
-  "chromeDevtoolsMcp": "1.16.0",
-  "pnpm": "12.29.0",
-  "bun": "1.4.5",
+  "agentBrowser": "0.45.1",
+  "agentBrowserSha256": "02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603",
+  "chromeDevtoolsMcp": "1.17.0",
+  "pnpm": "12.30.1",
+  "bun": "1.5.0",
   "npmOverrides": {},
   "python": "3.12.16",
   "uv": {
-    "version": "0.13.15",
-    "sha256": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+    "version": "0.14.0",
+    "sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
   },
   "hatchling": "1.33.0",
   "websockify": "0.13.0",
@@ -50,8 +50,8 @@
     }
   },
   "codeServer": {
-    "version": "4.150.0",
-    "sha256": "d3f85e164e984c41c763fe15583a3c12644849fa353f10a04c48e96a5a4ff210"
+    "version": "4.151.0",
+    "sha256": "91df6a8166151ff511b353a9e6b55eb07ac510c72f22d1ec2b6283e97a3bdd1a"
   },
   "ripgrep": {
     "version": "16.0.0",
@@ -78,8 +78,8 @@
     "sha256": "b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6"
   },
   "codex": {
-    "version": "0.177.4",
-    "sha256": "5723c51c71532ed4b14f842a1378b1662ec893164613f639aa61a6bdb13248e9"
+    "version": "0.179.0",
+    "sha256": "415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf"
   },
   "references": {
     "docker": "https://download.docker.com/linux/debian/dists/bookworm/pool/stable/amd64/",

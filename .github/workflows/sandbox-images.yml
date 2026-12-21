@@ -40,7 +40,7 @@ jobs:
           node-version-file: .nvmrc
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.14.0"
       - name: Check frozen image inputs and planner regressions
         run: |
           python3 packages/sandbox-images/cli.py lock --check

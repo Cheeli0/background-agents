@@ -2,6 +2,12 @@
 
 New features, integrations, and notable improvements to Open-Inspect — newest first.
 
+## December 21, 2026
+
+**Updated sandbox toolchain.** Prebuilt sandboxes update pinned tools including OpenCode 2.6.6,
+Codex 0.179.0, uv 0.14.0, Bun 1.5, and pnpm 12.30. See
+[sandbox images](packages/sandbox-images/README.md).
+
 ## December 18, 2026
 
 **Auto-merge queued prompts into one turn.** Consecutive matching queued prompts—such as
