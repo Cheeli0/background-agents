@@ -2,6 +2,50 @@
 
 New features, integrations, and notable improvements to Open-Inspect — newest first.
 
+## December 18, 2026
+
+**Auto-merge queued prompts into one turn.** Consecutive matching queued prompts—such as
+back-to-back web prompts or Autofix feedback from the same reviewer—now combine into a single turn,
+and queued and timeline messages show author, source, and model attribution. See
+[Merged turns](packages/docs/content/docs/sessions/follow-ups-and-stopping.mdx#merged-turns).
+
+## December 17, 2026
+
+**GitHub App configuration check.** Run **Check App configuration** under **Settings › Integrations
+› GitHub** to verify that your App installation has the webhook events, permissions, and delivery
+health required by your enabled features. See
+[GitHub](packages/docs/content/docs/integrations/github.mdx#troubleshooting).
+
+**Suggested review bot logins in Autofix settings.** Autofix settings now include one-click
+suggestions and inline guidance for entering exact third-party review bot `[bot]` logins such as
+GitHub Copilot. See
+[Third-party review bot logins](packages/docs/content/docs/integrations/github.mdx#third-party-review-bot-logins).
+
+**GitHub Command automations, comment text filter, and 250-repo limit.** Start automations from
+slash commands in PR or issue comments with the new **GitHub Command** trigger, filter comment
+events with **Comment Text**, and watch up to 250 repositories per GitHub Event automation. See
+[GitHub Command](packages/docs/content/docs/automations/github-events.mdx#github-command) and
+[Comment Text](packages/docs/content/docs/automations/github-events.mdx#comment-text).
+
+## December 16, 2026
+
+**Single-message Slack session start.** New Slack requests now acknowledge with an eyes reaction and
+attach **View Session** directly to the first progress plan instead of posting a separate "Starting
+work..." message. See
+[While the agent works](packages/docs/content/docs/integrations/slack.mdx#while-the-agent-works).
+
+## December 14, 2026
+
+**Setup output on failed image builds.** When `.openinspect/setup.sh` fails during a prebuilt image
+build, the build status now includes the last lines of script output with credential-like
+environment values masked. See
+[Repository lifecycle scripts](packages/docs/content/docs/configure/lifecycle-scripts.mdx#failure-semantics).
+
+**Slack agent sessions, live progress plans, and native Stop button.** Slack threads now run as
+Slack agent sessions with a live tool-call checklist and Slack's native Stop button (existing Slack
+apps need the `agent_session_stopped` event added under Event Subscriptions). See
+[While the agent works](packages/docs/content/docs/integrations/slack.mdx#while-the-agent-works).
+
 ## December 13, 2026
 
 **The local MCP server is removed.** `packages/mcp-server`, deprecated since your OpenInspect web
