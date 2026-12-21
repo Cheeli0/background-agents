@@ -15,9 +15,10 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      # Roughly every two weeks; Dependabot has no biweekly interval.
-      interval: cron
-      cronjob: "0 9 1,15 * *"
+      interval: weekly
+      day: tuesday
+      time: "09:00"
+      timezone: America/New_York
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -33,8 +34,10 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 9 1,15 * *"
+      interval: weekly
+      day: tuesday
+      time: "09:00"
+      timezone: America/New_York
     cooldown:
       default-days: 7
     groups:
@@ -62,8 +65,10 @@ updates:
     exclude-paths:
       - "locks/**"
     schedule:
-      interval: cron
-      cronjob: "0 9 1,15 * *"
+      interval: weekly
+      day: tuesday
+      time: "09:00"
+      timezone: America/New_York
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
