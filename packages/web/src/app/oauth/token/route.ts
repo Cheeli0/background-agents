@@ -5,6 +5,7 @@ import {
   forwardToControlPlane,
   OAUTH_RESPONSE_HEADERS,
   relayOAuthResponse,
+  TOKEN_REQUESTS_PER_WINDOW,
 } from "@/lib/oauth-server";
 
 export const dynamic = "force-dynamic";
@@ -24,9 +25,6 @@ const MAX_TOKEN_REQUEST_BYTES = 16 * 1024;
 
 /** The window token requests are counted over, per client address. */
 const TOKEN_RATE_LIMIT_WINDOW_SECONDS = 60;
-
-/** Token requests one address may make per window. A client makes one per sign-in. */
-export const TOKEN_REQUESTS_PER_WINDOW = 30;
 
 const limiter = new FixedWindowRateLimiter(
   TOKEN_REQUESTS_PER_WINDOW,

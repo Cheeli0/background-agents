@@ -11,6 +11,9 @@ import { dispatchWebServiceRequest } from "./control-plane-service";
 import { getCorrelationLogFields } from "./request-correlation";
 import { getRequestCorrelation } from "./request-context";
 
+/** Token requests one address may make per window. A client makes one per sign-in. */
+export const TOKEN_REQUESTS_PER_WINDOW = 30;
+
 /** Response headers for every OAuth endpoint answer: never cached, readable cross-origin. */
 export const OAUTH_RESPONSE_HEADERS = {
   "Cache-Control": "no-store",

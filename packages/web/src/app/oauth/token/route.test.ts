@@ -98,7 +98,8 @@ describe("POST /oauth/token", () => {
     forward.mockImplementation(async () =>
       Response.json({ error: "invalid_grant" }, { status: 400 })
     );
-    const { POST, TOKEN_REQUESTS_PER_WINDOW } = await import("./route");
+    const { POST } = await import("./route");
+    const { TOKEN_REQUESTS_PER_WINDOW } = await import("@/lib/oauth-server");
     for (let index = 0; index < TOKEN_REQUESTS_PER_WINDOW; index++) {
       expect((await POST(tokenRequest(EXCHANGE))).status).toBe(400);
     }
@@ -129,7 +130,8 @@ describe("POST /oauth/token", () => {
     forward.mockImplementation(async () =>
       Response.json({ error: "invalid_grant" }, { status: 400 })
     );
-    const { POST, TOKEN_REQUESTS_PER_WINDOW } = await import("./route");
+    const { POST } = await import("./route");
+    const { TOKEN_REQUESTS_PER_WINDOW } = await import("@/lib/oauth-server");
     for (let index = 0; index < TOKEN_REQUESTS_PER_WINDOW; index++) {
       const forwarded = { "X-Forwarded-For": `192.0.2.${index}`, "X-Real-IP": `192.0.2.${index}` };
       expect((await POST(cloudflareRequest(EXCHANGE, "203.0.113.9", forwarded))).status).toBe(400);
@@ -144,7 +146,8 @@ describe("POST /oauth/token", () => {
     forward.mockImplementation(async () =>
       Response.json({ error: "invalid_grant" }, { status: 400 })
     );
-    const { POST, TOKEN_REQUESTS_PER_WINDOW } = await import("./route");
+    const { POST } = await import("./route");
+    const { TOKEN_REQUESTS_PER_WINDOW } = await import("@/lib/oauth-server");
     for (let index = 0; index <= TOKEN_REQUESTS_PER_WINDOW; index++) {
       const response = await POST(
         tokenRequest(EXCHANGE, { ...FORM, "CF-Connecting-IP": "203.0.113.9" })
