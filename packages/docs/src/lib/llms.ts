@@ -12,7 +12,7 @@ function listItem(name: string, description: string | undefined, indent: number)
 }
 
 function markdownLink(title: string, url: string): string {
-  return `[${title.replace(/([[\]])/g, "\\$1")}](${url.replace(/([()])/g, "\\$1")})`;
+  return `[${title.replace(/([[\]\\])/g, "\\$1")}](${url.replace(/([()\\])/g, "\\$1")})`;
 }
 
 function nodeName(node: PageTree.Node | PageTree.Root): string {

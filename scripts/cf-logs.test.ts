@@ -5,12 +5,11 @@ import { fileURLToPath } from "node:url";
 
 function runLogs(response: unknown, ...args: string[]) {
   // Exercise the real CLI without credentials or any network requests.
-  const preload = `globalThis.fetch = async () => Response.json(${JSON.stringify(response)});`;
   return spawnSync(
     process.execPath,
     [
       "--import",
-      `data:text/javascript,${encodeURIComponent(preload)}`,
+      new URL("./cf-logs-test-fetch.mjs", import.meta.url).href,
       fileURLToPath(new URL("./cf-logs.ts", import.meta.url)),
       "--all",
       ...args,
@@ -19,6 +18,7 @@ function runLogs(response: unknown, ...args: string[]) {
       encoding: "utf8",
       env: {
         ...process.env,
+        CF_LOGS_TEST_RESPONSE: JSON.stringify(response),
         CLOUDFLARE_API_TOKEN: "test-token",
         CLOUDFLARE_ACCOUNT_ID: "test-account",
         NO_COLOR: "1",
