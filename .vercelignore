@@ -6,7 +6,8 @@
 # Don't ignore this directory
 !packages
 
-# Web typechecking follows the shared coverage policy imported by Vitest.
+# Web typechecking follows the shared coverage policy and oxlint test helper.
 !scripts
 scripts/*
 !scripts/coverage-policy.ts
+!scripts/oxlint
