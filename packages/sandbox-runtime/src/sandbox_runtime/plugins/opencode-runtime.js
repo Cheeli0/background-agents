@@ -1,11 +1,10 @@
 /**
  * Open-Inspect runtime policy for OpenCode.
  *
- * OpenCode lets the subagent tool run a child in the background and wake
- * the parent when it finishes. The bridge relays one prompt at a time and
- * stops listening when the parent's execution ends, so a background child's
- * work and the turn it triggers would never reach the session. Every
- * subagent therefore runs in the foreground.
+ * Older OpenCode 2 releases let the subagent tool choose between foreground
+ * and background; this keeps their subagents in the foreground. Releases since
+ * at least 2.5.1 have no such option and always use the background, which the
+ * bridge handles by waiting for the subagents (harness/opencode_stream.py).
  *
  * Plain module, no imports: OpenCode loads `export default { id, setup }`.
  */

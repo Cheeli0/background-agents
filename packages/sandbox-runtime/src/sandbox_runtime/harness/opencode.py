@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from .base import (
     EventSink,
@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from ..attachment_processor import AttachmentProcessor
     from ..log_config import StructuredLogger
     from .opencode_client import OpenCodeClient
+
+
+# How long a user's stop waits for the session and its subagents to go idle.
+ABORT_IDLE_TIMEOUT_SECONDS: Final = 5.0
 
 
 class OpencodeHarness:
@@ -162,7 +166,10 @@ class OpencodeHarness:
     async def abort(self) -> bool:
         if not self.session_id:
             return False
-        return await self.client.request_stop(self.session_id, reason="command")
+        stopped = await self.client.request_stop(self.session_id, reason="command")
+        # A parent waiting for its subagents is idle, so stop those too.
+        await self.client.wait_until_idle(timeout_seconds=ABORT_IDLE_TIMEOUT_SECONDS)
+        return stopped
 
     async def stop_execution(self, timeout_seconds: float) -> bool:
         """Abort, then require the server's independent idle observation."""
