@@ -88,7 +88,7 @@ function asciiFilename(filename: string): string {
 /** Full attachment header with a quoted ASCII fallback and a Unicode filename*. */
 export function formatGeneratedFileDisposition(filename: string): string {
   const canonical = generatedFileFilenameSchema.parse(filename);
-  const fallback = asciiFilename(canonical).replace(/"/g, '\\"');
+  const fallback = asciiFilename(canonical).replace(/[\\"]/g, "\\$&");
   const encoded = encodeURIComponent(canonical).replace(
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
@@ -98,13 +98,13 @@ export function formatGeneratedFileDisposition(filename: string): string {
 
 /** Parse our protected download header, rejecting malformed or inconsistent filenames. */
 export function parseGeneratedFileDisposition(value: string): string | null {
-  const match = /^attachment; filename="((?:[^"\\]|\\")*)"; filename\*=UTF-8''([^;]+)$/i.exec(
+  const match = /^attachment; filename="((?:[^"\\]|\\["\\])*)"; filename\*=UTF-8''([^;]+)$/i.exec(
     value
   );
   if (!match) return null;
   try {
     const filename = generatedFileFilenameSchema.parse(decodeURIComponent(match[2]));
-    return match[1].replace(/\\"/g, '"') === asciiFilename(filename) ? filename : null;
+    return match[1].replace(/\\(["\\])/g, "$1") === asciiFilename(filename) ? filename : null;
   } catch {
     return null;
   }

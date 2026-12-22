@@ -170,8 +170,8 @@ export async function startFakeModalServer({
       req.on("end", () => {
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
-        } catch (cause) {
-          reject(cause);
+        } catch {
+          reject(new Error("request body was not valid JSON"));
         }
       });
     });
@@ -436,7 +436,7 @@ export async function startFakeModalServer({
     readJsonBody(req)
       .then(async (body) => sendJson(res, 200, await handler(body)))
       .catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = error instanceof Error ? error.message : "request failed";
         log("request.failed", { path, error: message });
         // A request this peer cannot serve is a fixture failure, never a silent 500.
         state.errors.push(`${path}: ${message}`);

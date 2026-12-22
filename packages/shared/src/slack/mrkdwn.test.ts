@@ -113,6 +113,80 @@ describe("sanitizeLinks", () => {
   it("handles http (non-https)", () => {
     expect(sanitizeLinks("<http://internal.example|click>")).toBe("http://internal.example");
   });
+
+  it("leaves unclosed or whitespace-broken links alone", () => {
+    expect(sanitizeLinks("<https://a.example b>")).toBe("<https://a.example b>");
+    expect(sanitizeLinks("<https://a.example|label")).toBe("<https://a.example|label");
+    expect(sanitizeLinks("<https://>")).toBe("<https://>");
+  });
+
+  it("unwraps the leftmost link when a label swallows a later prefix", () => {
+    expect(sanitizeLinks("<http://a.example|x <http://b.example>")).toBe("http://a.example");
+  });
+
+  it("scans repeated unclosed prefixes in linear time", () => {
+    for (const unit of ["<http://", "<http://x ", "<mailto:", "<http://x|", "|", "| "]) {
+      const started = Date.now();
+      sanitizeLinks(`${unit.repeat(50_000)}>`);
+      sanitizeLinks(unit.repeat(50_000));
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
+  });
+});
+
+describe("mention tokens with `<` in the label", () => {
+  it("still strips broadcasts and user mentions", () => {
+    expect(stripBroadcastMentions("a <!here|<x> b")).toBe("a  b");
+    expect(applyMentionPolicy("a <@U1|<x> b", "strip")).toBe("a  b");
+    expect(applyMentionPolicy("a <@U1|<x> b", "escape")).toBe("a @U1 b");
+  });
+});
+
+describe("nested broadcasts that rebuild a labelled head", () => {
+  it.each([
+    ["<!<!here>here|<!channel> tail>", ""],
+    ["<!here|<!channel> tail>", " tail>"],
+    ["<!here|<!channel>", ""],
+  ])("strips %j", (input, expected) => {
+    expect(stripBroadcastMentions(input)).toBe(expected);
+  });
+});
+
+describe("mention patterns on repeated prefixes", () => {
+  it("run in linear time, unclosed or balanced", () => {
+    const n = 50_000;
+    const started = Date.now();
+    stripBroadcastMentions("<!here|".repeat(n));
+    expect(stripBroadcastMentions(`${"<!here|".repeat(n)}${">".repeat(n)}`)).toBe(
+      ">".repeat(n - 1)
+    );
+    expect(stripBroadcastMentions(`${"<!".repeat(n)}${"here>".repeat(n)}`)).toBe("");
+    applyMentionPolicy("<@U0|".repeat(n), "strip");
+    applyMentionPolicy(`${"<@U0|".repeat(n)}${">".repeat(n)}`, "strip");
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe("alternating mention and broadcast layers", () => {
+  const nest = (depth: number) => {
+    let text = "";
+    for (let i = 0; i < depth; i++) text = i % 2 === 0 ? `<!here${text}>` : `<@U1${text}>`;
+    return text;
+  };
+
+  it("are removed in one scan, in linear time", () => {
+    const started = Date.now();
+    const result = sanitizeAgentText(nest(20_000), { mentionsPolicy: "strip", maxLength: 100 });
+    expect(result.text).toBe("");
+    expect(result.strippedBroadcasts).toBe(true);
+    expect(result.mentionsModified).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("escape policy leaves no broadcast behind", () => {
+    const result = sanitizeAgentText(`x${nest(5)}y`, { mentionsPolicy: "escape", maxLength: 100 });
+    expect(stripBroadcastMentions(result.text)).toBe(result.text);
+  });
 });
 
 describe("applyMentionPolicy", () => {

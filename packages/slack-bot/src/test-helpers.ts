@@ -298,7 +298,7 @@ export function mockSlackFetch(
       });
     }
 
-    if (url.includes("files.slack.com")) {
+    if (new URL(url).hostname === "files.slack.com") {
       order.push("filedownload");
       if (options.fileDownloadStatus && options.fileDownloadStatus !== 200) {
         return new Response("denied", { status: options.fileDownloadStatus });

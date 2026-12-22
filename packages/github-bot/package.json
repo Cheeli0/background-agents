@@ -12,9 +12,9 @@
     "lint:fix": "oxlint -c ../../oxlint.config.ts src/ --fix"
   },
   "dependencies": {
-    "@cloudflare/workers-types": "^5.20261124.1",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@open-inspect/shared": "file:../shared",
-    "hono": "^4.13.21",
+    "hono": "^5.0.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

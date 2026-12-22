@@ -2,6 +2,7 @@ import { createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { catalog } from "../../src/routes/catalog";
 import { Hono } from "hono";
+import { routePath } from "hono/route";
 import { NO_AUTHORIZATION } from "../../src/routes/shared";
 import { admit } from "../../src/routing/admit";
 import type { ControlPlaneHonoEnv } from "../../src/routing/hono-env";
@@ -65,7 +66,7 @@ describe("Hono route catalog conformance", () => {
       shadow.on(route.method, route.path, ECHO, (c) =>
         Response.json({
           identity: manifest[routeIndex].identity,
-          groups: rawRouteParams(c.req.routePath, c.req.path),
+          groups: rawRouteParams(routePath(c), c.req.path),
         })
       );
     }

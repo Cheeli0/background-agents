@@ -19,7 +19,7 @@ export default async function DocumentationPage({ params }: DocumentationPagePro
   const page = source.getPage(slug);
   if (!page) notFound();
 
-  const MDX = page.data.body;
+  const { body: MDX, toc } = await page.data.load();
   const jsonLd = createTechArticleJsonLd({
     title: page.data.title,
     description: page.data.description,
@@ -33,7 +33,7 @@ export default async function DocumentationPage({ params }: DocumentationPagePro
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
         type="application/ld+json"
       />
-      <DocsPage toc={page.data.toc} full={page.data.full}>
+      <DocsPage toc={toc} full={page.data.full}>
         <DocsTitle>{page.data.title}</DocsTitle>
         <DocsDescription>{page.data.description}</DocsDescription>
         <PageActions
