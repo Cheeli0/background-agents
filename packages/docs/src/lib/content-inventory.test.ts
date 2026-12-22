@@ -71,15 +71,20 @@ describe("public documentation inventory", () => {
     expect(untracked).toEqual([]);
   });
 
-  it("does not link to missing internal documentation routes", () => {
-    const brokenLinks = pages.flatMap((page) =>
-      (page.data.extractedReferences ?? [])
-        .map((reference) => reference.href)
-        .filter((href) => href.startsWith("/") || href.startsWith("."))
-        .filter((href) => !href.startsWith("/llms"))
-        .filter((href) => !resolveInternalHref(href, page))
-        .map((href) => `${page.path} -> ${href}`)
-    );
+  it("does not link to missing internal documentation routes", async () => {
+    const brokenLinks = (
+      await Promise.all(
+        pages.map(async (page) => {
+          const { extractedReferences = [] } = await page.data.load();
+          return extractedReferences
+            .map((reference) => reference.href)
+            .filter((href) => href.startsWith("/") || href.startsWith("."))
+            .filter((href) => !href.startsWith("/llms"))
+            .filter((href) => !resolveInternalHref(href, page))
+            .map((href) => `${page.path} -> ${href}`);
+        })
+      )
+    ).flat();
 
     expect(brokenLinks).toEqual([]);
   });

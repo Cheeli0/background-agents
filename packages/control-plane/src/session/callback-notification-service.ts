@@ -21,17 +21,9 @@ import { slackPostGate, type SlackPostScope } from "../authorization/slack-post-
 import type { Logger } from "../logger";
 import { deliverWithRetry, retryDelivery } from "./callback-delivery";
 import { notifyLinearStarted } from "./linear-start-callback";
-import type { SessionRow } from "./types";
 import type { MessageRepository } from "./message-repository";
 import type { FetchClient } from "../platform-ports";
 import type { AutomationRunCompletion } from "../scheduler/contracts";
-
-/**
- * Narrow repository interface — only the methods CallbackNotificationService needs.
- */
-export interface CallbackRepository {
-  getSession(): SessionRow | null;
-}
 
 /**
  * Narrow env interface — only the bindings CallbackNotificationService needs.
@@ -61,7 +53,6 @@ export type GitHubReviewStatusHandler = (params: {
  * Dependencies injected into CallbackNotificationService.
  */
 export interface CallbackServiceDeps {
-  repository: CallbackRepository;
   messageRepository: MessageRepository;
   slackPostScope: SlackPostScope;
   env: CallbackServiceEnv;
@@ -132,7 +123,6 @@ interface CallbackDeliveryResult {
 }
 
 export class CallbackNotificationService {
-  private readonly repository: CallbackRepository;
   private readonly messageRepository: MessageRepository;
   private readonly slackPostScope: SlackPostScope;
   private readonly env: CallbackServiceEnv;
@@ -153,7 +143,6 @@ export class CallbackNotificationService {
   private readonly notifiedCallIds = new Set<string>();
 
   constructor(deps: CallbackServiceDeps) {
-    this.repository = deps.repository;
     this.messageRepository = deps.messageRepository;
     this.slackPostScope = deps.slackPostScope;
     this.env = deps.env;

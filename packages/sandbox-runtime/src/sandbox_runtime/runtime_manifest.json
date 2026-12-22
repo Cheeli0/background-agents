@@ -1,11 +1,11 @@
 {
-  "runtimeVersion": "v86-await-background-subagents",
-  "generation": 86,
+  "runtimeVersion": "v87-claude-5-6",
+  "generation": 87,
   "minimumCompatibleGeneration": 62,
   "minimumPreservationGeneration": 71,
-  "minimumRebuildGeneration": 86,
+  "minimumRebuildGeneration": 87,
   "harnessMinimumGeneration": {
-    "claude": 76,
+    "claude": 87,
     "opencode": 76,
     "codex": 79
   }

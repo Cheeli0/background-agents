@@ -72,8 +72,17 @@ export const MODEL_CATALOG = [
       {
         id: "anthropic/claude-sonnet-5-5",
         name: "Claude Sonnet 5.5",
-        description: "Latest Sonnet, fast and intelligent",
+        description: "Fast and intelligent",
         default: true,
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "anthropic/claude-sonnet-5-6",
+        name: "Claude Sonnet 5.6",
+        description: "Latest Sonnet, fast and intelligent",
         reasoning: {
           efforts: ["low", "medium", "high", "xhigh", "max"],
           default: "high",
@@ -82,6 +91,15 @@ export const MODEL_CATALOG = [
       {
         id: "anthropic/claude-opus-5-5",
         name: "Claude Opus 5.5",
+        description: "Long-running agentic coding",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "anthropic/claude-opus-5-6",
+        name: "Claude Opus 5.6",
         description: "Latest Opus, long-running agentic coding",
         reasoning: {
           efforts: ["low", "medium", "high", "xhigh", "max"],
@@ -619,9 +637,27 @@ export const MODEL_CATALOG = [
         },
       },
       {
+        id: "google-vertex/claude-sonnet-5-6@default",
+        name: "Claude Sonnet 5.6",
+        description: "Latest Sonnet, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
         id: "google-vertex/claude-opus-5-5@default",
         name: "Claude Opus 5.5",
         description: "Long-running agentic coding, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/claude-opus-5-6@default",
+        name: "Claude Opus 5.6",
+        description: "Latest Opus, on Google Vertex AI",
         reasoning: {
           efforts: ["low", "medium", "high", "xhigh", "max"],
           default: "high",
