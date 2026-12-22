@@ -28,7 +28,9 @@ const ANTHROPIC_MODELS = [
   "anthropic/claude-haiku-4-5",
   "anthropic/claude-haiku-5-5",
   "anthropic/claude-sonnet-5-5",
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-opus-5-5",
+  "anthropic/claude-opus-5-6",
   "anthropic/claude-fable-5-1",
   "anthropic/claude-fable-5-2",
 ] as const;
@@ -510,7 +512,9 @@ describe("model utilities", () => {
     for (const model of [
       "anthropic/claude-haiku-5-5",
       "anthropic/claude-sonnet-5-5",
+      "anthropic/claude-sonnet-5-6",
       "anthropic/claude-opus-5-5",
+      "anthropic/claude-opus-5-6",
       "anthropic/claude-fable-5-1",
       "anthropic/claude-fable-5-2",
     ]) {

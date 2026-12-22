@@ -2,6 +2,13 @@
 
 New features, integrations, and notable improvements to Open-Inspect — newest first.
 
+## December 22, 2026
+
+**Claude Sonnet 5.6 and Claude Opus 5.6.** Adds `anthropic/claude-sonnet-5-6` and
+`anthropic/claude-opus-5-6` to the model picker and integrations, with low-through-max reasoning,
+and both on Google Vertex AI. Sandboxes bundle Claude Agent SDK 0.2.202, which supports them. See
+[Available models](docs/AVAILABLE_MODELS.md).
+
 ## December 21, 2026
 
 **Updated sandbox toolchain.** Prebuilt sandboxes update pinned tools including OpenCode 2.6.6,
