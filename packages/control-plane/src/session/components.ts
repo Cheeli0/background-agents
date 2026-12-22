@@ -418,7 +418,6 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
 
   const scheduler = createScheduler(db, env, backgroundTasks);
   const callbackService = new CallbackNotificationService({
-    repository: sessionCoreRepository,
     messageRepository,
     slackPostScope: {
       getSession: (sessionId) => sessionIndexStore.get(sessionId),
