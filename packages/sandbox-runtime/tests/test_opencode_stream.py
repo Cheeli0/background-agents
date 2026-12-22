@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from sandbox_runtime.harness import opencode_stream
 from sandbox_runtime.harness.base import HarnessPrompt, PromptLimits
 from sandbox_runtime.harness.opencode import OpencodeHarness
 from sandbox_runtime.harness.opencode_client import (
@@ -95,7 +96,7 @@ class FakeClient:
         self.prompts.append(body)
         return self._admitted_id
 
-    async def session_active(self, session_id: str) -> bool:
+    async def any_session_active(self) -> bool:
         return self.running
 
     async def wait_until_idle(self, *, timeout_seconds: float) -> bool:
@@ -211,6 +212,55 @@ async def test_subagent_activity_is_attributed_to_its_task_call():
     assert {e["taskCallId"] for e in child_steps} == {tasks[0]["callId"]}
     # Child text is never forwarded as the parent's reply.
     assert [e["content"] for e in of_type(events, "token")] == ["DONE"]
+
+
+def execution_ends(fixture: list[dict[str, Any]], session: str) -> list[int]:
+    return [
+        i
+        for i, e in enumerate(fixture)
+        if e["type"] == "session.execution.succeeded" and e["data"]["sessionID"] == session
+    ]
+
+
+async def test_the_turn_lasts_until_every_background_subagent_has_reported():
+    # Recorded from OpenCode 2.6.6: the parent goes idle, a nested subagent makes
+    # its child report twice, and each report wakes the parent once more.
+    fixture = recorded("background_subagents")
+    parent = root_session(fixture)
+    assert len(execution_ends(fixture, parent)) == 3
+    events = await run(make_stream(FakeClient(fixture, then="hang")), parent)
+    replies = [e for e in fixture if e["type"] == "session.text.ended"]
+    parent_replies = [e for e in replies if e["data"]["sessionID"] == parent]
+    assert len(of_type(events, "token")) == len(parent_replies) == 3
+
+
+async def test_a_subagent_that_never_reports_does_not_hold_the_turn(monkeypatch):
+    monkeypatch.setattr(opencode_stream, "SUBAGENT_REPORT_GRACE_SECONDS", 0.05)
+    fixture = recorded("background_subagents")
+    parent = root_session(fixture)
+    waiting = fixture[: execution_ends(fixture, parent)[0] + 1]
+    done = [
+        {"type": e["type"], "data": {"info": {**e["data"]["info"], "status": "cancelled"}}}
+        for e in waiting
+        if e["type"] == "experimental.job.updated"
+    ]
+    children = {e["data"]["sessionID"] for e in waiting if e["data"].get("parentID")}
+    done += [
+        {"type": "session.execution.interrupted", "data": {"sessionID": child}}
+        for child in children
+    ]
+    async with asyncio.timeout(5):
+        events = await run(make_stream(FakeClient(waiting + done, then="hang")), parent)
+    assert len(of_type(events, "token")) == 1
+
+
+async def test_a_background_shell_does_not_hold_the_turn():
+    fixture = recorded("shell_and_text")
+    parent = root_session(fixture)
+    shell = {"kind": "shell", "id": "sh_1", "sessionID": parent, "status": "running"}
+    fixture.insert(-1, {"type": "experimental.job.updated", "data": {"info": shell}})
+    async with asyncio.timeout(5):
+        await run(make_stream(FakeClient(fixture, then="hang")), parent)
 
 
 def child_tool_events(child: str, call_id: str, *, failed: bool) -> list[dict[str, Any]]:

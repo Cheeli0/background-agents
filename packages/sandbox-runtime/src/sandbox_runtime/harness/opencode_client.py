@@ -236,14 +236,19 @@ class OpenCodeClient:
         self._log.info("bridge.stop_requested", reason=reason)
         return True
 
-    async def session_active(self, opencode_session_id: str) -> bool:
-        """Whether the session has an execution running (listed in ``/session/active``)."""
+    async def any_session_active(self) -> bool:
+        """Whether any session, subagents included, has an execution running."""
         response = await self._client().get(f"{self._api}/session/active")
         response.raise_for_status()
-        return opencode_session_id in (response.json().get("data") or {})
+        return bool(response.json().get("data"))
 
     async def wait_until_idle(self, *, timeout_seconds: float) -> bool:
-        """Confirm no session in the server is running (an empty ``/session/active``)."""
+        """Stop every session still running and confirm an empty ``/session/active``.
+
+        Interrupting a session leaves its subagents running, and interrupting a
+        subagent wakes its parent with a report, so each poll interrupts whatever
+        is running by then.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(timeout_seconds, 0.0)
         while True:
@@ -260,6 +265,11 @@ class OpenCodeClient:
                 data = response.json().get("data") if response.status_code == 200 else None
                 if isinstance(data, (dict, list)) and not data:
                     return True
+                for session_id in data if isinstance(data, dict) else ():
+                    await self._client().post(
+                        self._session_url(session_id, "/interrupt"),
+                        timeout=min(self._request_timeout_seconds, max(deadline - loop.time(), 0)),
+                    )
             except Exception as error:
                 self._log.warn("bridge.stop_status_error", exc=error)
             remaining = deadline - loop.time()

@@ -7,6 +7,11 @@ opened by ``session.execution.started`` and closed by ``succeeded``,
 the bridge prompts one turn at a time, and every parent-session event between
 the prompt and the execution's end belongs to it.
 
+OpenCode runs subagents in the background: the ``subagent`` call returns at once,
+the parent usually ends its execution to wait, and each report starts another
+execution of the parent. A turn is therefore over only when an execution succeeds
+with no subagent work outstanding.
+
 The bridge emits ``token``, ``tool_call``, ``step_start``, ``step_finish``,
 ``error``, ``session_title`` and ``context_compacted`` events, with tool names
 and arguments mapped to the names the web UI and completion extractor know.
@@ -63,6 +68,9 @@ VARIANT_REASONING_PROVIDERS: Final = frozenset(
 # OpenCode names a session after its first execution ends. A short first
 # turn finishes before the name exists, so the stream waits this long for it.
 SESSION_TITLE_GRACE_SECONDS: Final = 3.0
+# An idle parent whose subagents have all finished is woken by their report within
+# milliseconds. If none arrives in this long, none is coming and the turn is over.
+SUBAGENT_REPORT_GRACE_SECONDS: Final = 5.0
 OPENCODE_DEFAULT_TITLE_RE: Final = re.compile(
     r"^(new session|child session) - " r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$",
     re.IGNORECASE,
@@ -142,6 +150,17 @@ class _PromptState:
     call_children: dict[str, str] = field(default_factory=dict)
     step_costs: dict[str, float] = field(default_factory=dict)
     emitted_error: bool = False
+    # Running subagent jobs, by child session, at any depth.
+    subagent_jobs: set[str] = field(default_factory=set)
+    # Descendant sessions with an execution running.
+    running_children: set[str] = field(default_factory=set)
+    # Background results queued for a session of this prompt but not yet read by it.
+    undelivered_results: set[str] = field(default_factory=set)
+    # The parent's last execution succeeded while subagent work was outstanding.
+    awaiting_subagents: bool = False
+
+    def subagent_work_outstanding(self) -> bool:
+        return bool(self.subagent_jobs or self.running_children or self.undelivered_results)
 
     def message_cost_usd(self) -> float:
         return sum(self.step_costs.values())
@@ -213,16 +232,28 @@ class OpenCodePromptStream:
                 except TimeoutError as error:
                     raise _PromptMaxDurationTimeout from error
                 iterator = aiter(events)
+                report_deadline: float | None = None
                 while True:
                     remaining_seconds = prompt_deadline - loop.time()
                     if remaining_seconds <= 0:
                         raise _PromptMaxDurationTimeout
+                    if not state.awaiting_subagents or state.subagent_work_outstanding():
+                        report_deadline = None
+                    elif report_deadline is None:
+                        report_deadline = loop.time() + SUBAGENT_REPORT_GRACE_SECONDS
+                    if report_deadline is not None:
+                        remaining_seconds = min(
+                            remaining_seconds, max(report_deadline - loop.time(), 0.0)
+                        )
                     try:
                         async with asyncio.timeout(remaining_seconds):
                             event = await anext(iterator)
                     except StopAsyncIteration:
                         break
                     except TimeoutError as error:
+                        if report_deadline is not None and loop.time() < prompt_deadline:
+                            self._log.warn("bridge.subagent_report_missing", message_id=message_id)
+                            return
                         raise _PromptMaxDurationTimeout from error
                     outcome, translated = self.apply_event(state, event)
                     for bridge_event in translated:
@@ -314,10 +345,11 @@ class OpenCodePromptStream:
         """Interrupt an execution an earlier prompt left running, and wait until it stops.
 
         A prompt whose stream disconnected or timed out can leave its execution
-        running. Its terminal event would otherwise end the next prompt's
-        stream, and its output would be attributed to the next prompt.
+        running, or a subagent whose report would wake the session. Its terminal
+        event would otherwise end the next prompt's stream, and its output would
+        be attributed to the next prompt.
         """
-        if not await self._client.session_active(opencode_session_id):
+        if not await self._client.any_session_active():
             return
         self._log.warn("bridge.previous_execution_running")
         loop = asyncio.get_running_loop()
@@ -402,6 +434,7 @@ class OpenCodePromptStream:
             return _Outcome.CONTINUE, []
         session_id = data.get("sessionID")
         parent = state.opencode_session_id
+        self._track_subagent_work(state, event_type, data)
 
         if event_type == "session.created":
             child_parent = data.get("parentID")
@@ -416,6 +449,50 @@ class OpenCodePromptStream:
             return _Outcome.CONTINUE, self._child_events(state, session_id, event_type, data)
         return _Outcome.CONTINUE, []
 
+    @staticmethod
+    def _track_subagent_work(state: _PromptState, event_type: str, data: dict[str, Any]) -> None:
+        """Record what must still finish before the parent has seen every report.
+
+        A report is enqueued before its job is marked complete, so nothing looks
+        finished while a report is on its way.
+
+        Background shells are left out: a dev server started for the user never
+        exits, and waiting for it would hold the turn until its maximum duration.
+        """
+        if event_type == "experimental.job.updated":
+            job = data.get("info")
+            if not isinstance(job, dict) or job.get("kind") != "subagent":
+                return
+            owner, job_id = job.get("sessionID"), job.get("id")
+            if not isinstance(job_id, str) or (
+                owner != state.opencode_session_id and owner not in state.children
+            ):
+                return
+            if job.get("status") == "running":
+                state.subagent_jobs.add(job_id)
+            else:
+                state.subagent_jobs.discard(job_id)
+            return
+
+        session_id = data.get("sessionID")
+        if session_id != state.opencode_session_id and session_id not in state.children:
+            return
+        match event_type:
+            case "session.inbox.enqueued":
+                item = data.get("item")
+                if isinstance(item, dict) and item.get("type") == "synthetic":
+                    state.undelivered_results.add(str(data.get("inboxID")))
+            case "session.inbox.delivered":
+                state.undelivered_results.discard(str(data.get("inboxID")))
+            case "session.execution.started" if session_id in state.children:
+                state.running_children.add(session_id)
+            case (
+                "session.execution.succeeded"
+                | "session.execution.failed"
+                | "session.execution.interrupted"
+            ):
+                state.running_children.discard(str(session_id))
+
     def _apply_parent_event(
         self, state: _PromptState, event_type: str, data: dict[str, Any]
     ) -> tuple[_Outcome, list[dict[str, Any]]]:
@@ -423,6 +500,8 @@ class OpenCodePromptStream:
         match event_type:
             case "session.inbox.enqueued" if state.user_message_id is None:
                 state.user_message_id = data.get("inboxID")
+            case "session.execution.started":
+                state.awaiting_subagents = False
             case "session.step.started":
                 events.append(
                     {
@@ -463,6 +542,14 @@ class OpenCodePromptStream:
                     error_msg=_error_message(data.get("error")),
                 )
             case "session.execution.succeeded":
+                if state.subagent_work_outstanding():
+                    state.awaiting_subagents = True
+                    self._log.info(
+                        "bridge.awaiting_subagents",
+                        message_id=state.message_id,
+                        subagent_count=len(state.subagent_jobs),
+                    )
+                    return _Outcome.CONTINUE, events
                 self._log_finished(state, "succeeded")
                 return _Outcome.FINISHED, events
             case "session.execution.interrupted":

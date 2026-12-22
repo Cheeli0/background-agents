@@ -1,9 +1,9 @@
 {
-  "runtimeVersion": "v85-python-3-14-token-coalescing",
-  "generation": 85,
+  "runtimeVersion": "v86-await-background-subagents",
+  "generation": 86,
   "minimumCompatibleGeneration": 62,
   "minimumPreservationGeneration": 71,
-  "minimumRebuildGeneration": 84,
+  "minimumRebuildGeneration": 86,
   "harnessMinimumGeneration": {
     "claude": 76,
     "opencode": 76,

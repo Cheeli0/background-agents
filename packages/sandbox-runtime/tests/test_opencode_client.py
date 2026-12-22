@@ -115,10 +115,22 @@ async def test_model_variants_reads_the_listing():
     assert await client.model_variants(NOOP_PROVIDER, NOOP_CODEX_MODEL) is None
 
 
-async def test_idle_means_no_active_session():
-    responses = iter([{"data": {"ses_1": {"type": "running"}}}, {"data": {}}])
-    client, _ = make_client(lambda _r: httpx.Response(200, json=next(responses)))
+async def test_waiting_for_idle_stops_a_subagent_and_the_parent_it_wakes():
+    # Interrupting the subagent makes its report wake the parent.
+    active = ["ses_child", "ses_parent"]
+    interrupted = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            interrupted.append(request.url.path.split("/")[-2])
+            active.pop(0)
+            return httpx.Response(200, json={"interrupted": True})
+        listing = {active[0]: {"type": "running"}} if active else {}
+        return httpx.Response(200, json={"data": listing})
+
+    client, _ = make_client(handle)
     assert await client.wait_until_idle(timeout_seconds=2.0)
+    assert interrupted == ["ses_child", "ses_parent"]
 
 
 async def test_messages_after_follow_pages_to_the_user_message():
@@ -185,12 +197,10 @@ async def test_events_stream_from_api_event():
     assert seen[0].url.path == "/api/event"
 
 
-async def test_session_active_reads_the_running_sessions():
-    client, seen = make_client(
-        lambda _r: httpx.Response(200, json={"data": {"ses_1": {"type": "running"}}})
-    )
-    assert await client.session_active("ses_1")
-    assert not await client.session_active("ses_2")
+@pytest.mark.parametrize("running", [{}, {"ses_child": {"type": "running"}}])
+async def test_any_session_active_counts_every_session(running):
+    client, seen = make_client(lambda _r: httpx.Response(200, json={"data": running}))
+    assert await client.any_session_active() is bool(running)
     assert seen[0].url.path == "/api/session/active"
 
 
